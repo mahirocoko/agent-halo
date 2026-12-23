@@ -34,6 +34,7 @@ mod battery_sleep;
 mod closed_lid_test;
 mod cursor_usage_cache;
 mod keep_awake;
+mod legacy_settings_export;
 mod local_services;
 mod notification;
 mod pet_window;
@@ -6152,6 +6153,7 @@ pub fn run() {
             reconcile_display,
             request_notification_permission,
             runtime_usage,
+            legacy_settings_export::save_legacy_settings_export,
             schedule_pomodoro_notification,
             set_keep_awake,
             set_system_keep_awake,

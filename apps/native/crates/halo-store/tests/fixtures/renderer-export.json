@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "values": {
+    "agent-halo.session-detail-layout.v1": [0.6, 0.4],
+    "agent-halo.focus-layout.v1": [0.42, 0.29, 0.29],
+    "agent-halo.runtime-layout.v1": [0.35, 0.65],
+    "agent-halo.services-layout.v1": [0.25, 0.75],
+    "agent-halo.setup-layout.v1": [0.29, 0.71],
+    "agent-halo.usage-layout.v1": [0.65, 0.35],
+    "agent-halo.usage-visibility.v1": ["cursor", "codex"],
+    "agent-halo.usage-settings": {
+      "refreshMs": 1800000,
+      "usageMode": "used",
+      "resetMode": "absolute",
+      "timeFormat": "24h"
+    },
+    "agent-halo.pet": "haloform",
+    "agent-halo.halo-bot-loadout": "c160",
+    "agent-halo.pet-motion-map": {
+      "schemaVersion": 1,
+      "mapping": {
+        "idle": "idle",
+        "working": "done",
+        "attention": "attention",
+        "done": "done",
+        "error": "error"
+      }
+    },
+    "agent-halo.completion-pet-enabled": false,
+    "agent-halo.completion-pet-size": "medium",
+    "agent-halo.movement-break-enabled": true,
+    "agent-halo.keep-awake-mode": "agent",
+    "agent-halo.system-keep-awake-mode": "on",
+    "agent-halo.pomodoro-settings": {
+      "schemaVersion": 1,
+      "focusMinutes": 30,
+      "shortBreakMinutes": 6,
+      "longBreakMinutes": 20,
+      "longBreakEvery": 3
+    },
+    "agent-halo.pomodoro": {
+      "schemaVersion": 1,
+      "phase": "focus",
+      "status": "running",
+      "completedFocusSessions": 2,
+      "remainingMs": 1800000,
+      "endsAt": 1780001080000,
+      "runId": "pomodoro-1780000000000-a1b2",
+      "notificationScheduled": true,
+      "lastCompletion": null
+    },
+    "agent-halo.stopwatch": {
+      "schemaVersion": 1,
+      "status": "running",
+      "accumulatedMs": 350,
+      "runningSince": 1780000001000,
+      "sessionStartedAt": 1780000000000
+    },
+    "agent-halo.stopwatch-history": {
+      "schemaVersion": 1,
+      "entries": [
+        {
+          "id": "stopwatch-1780000000000-a1b2",
+          "startedAt": 1779999980000,
+          "endedAt": 1779999990000,
+          "durationMs": 10000
+        }
+      ]
+    },
+    "agent-halo.dismissed-sessions": {"workspace:/synthetic/fixture": 0},
+    "agent-halo.deleted-sessions": {"codex:synthetic-session": 1780000000000},
+    "agent-halo.runtime-ended-identities": {
+      "schemaVersion": 1,
+      "entries": [
+        {"key": "19:1780000000000:codex:synthetic-session", "endedAt": 1780000002000}
+      ]
+    }
+  }
+}

@@ -59,6 +59,10 @@ const post = (endpoint, path, payload) =>
 const input = await readInput();
 const endpoint = await readEndpoint();
 const eventName = input.event_type ?? process.env.LETTA_HOOK_EVENT ?? "";
+const label = (value) =>
+  typeof value === "string" && value.length > 0 && value.length <= 128 && !/[^a-zA-Z0-9_.:/-]/.test(value)
+    ? value
+    : null;
 const payload = {
   hookId: randomUUID(),
   hookEventName: eventName,
@@ -66,8 +70,7 @@ const payload = {
   workingDirectory: input.working_directory ?? process.env.LETTA_WORKING_DIR ?? process.env.USER_CWD ?? process.cwd(),
   agentId: input.agent_id ?? process.env.LETTA_AGENT_ID ?? process.env.AGENT_ID ?? null,
   conversationId: input.conversation_id ?? process.env.LETTA_CONVERSATION_ID ?? process.env.CONVERSATION_ID ?? null,
-  toolName: input.tool_name ?? input.permission?.type ?? null,
-  message: typeof input.message === "string" ? input.message : null,
+  toolName: label(input.tool_name) ?? label(input.permission?.type),
 };
 
 if (eventName === "PermissionRequest" || eventName === "Notification") {

@@ -999,10 +999,19 @@ test('compact Runtime and Services stack 210px and 420px cards with tray scrolli
 test('colored boards own vertical scrolling and keep complete material edges', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 800 })
   await page.goto('/?demo=1&demoScenario=multi')
-  await page.waitForTimeout(200)
 
-  const inspect = async (boardSelector: string, scrollerSelector = "[data-scroll-owner='inner']") =>
-    page.evaluate(
+  const inspect = async (boardSelector: string, scrollerSelector = "[data-scroll-owner='inner']") => {
+    const board = page.locator(boardSelector)
+    await expect(board.locator(scrollerSelector)).toBeVisible()
+    await board.evaluate(async (element) => {
+      const animations = [
+        ...element.getAnimations(),
+        ...(element.closest('.sheet-inner')?.getAnimations() ?? []),
+        ...(element.closest('.halo-surface')?.getAnimations() ?? []),
+      ]
+      await Promise.allSettled(animations.map((animation) => animation.finished))
+    })
+    return page.evaluate(
       ({ selector, target }) => {
         const board = document.querySelector<HTMLElement>(selector)
         const sheet = document.querySelector<HTMLElement>('.sheet-body')
@@ -1032,6 +1041,7 @@ test('colored boards own vertical scrolling and keep complete material edges', a
       },
       { selector: boardSelector, target: scrollerSelector },
     )
+  }
 
   const sessions = await inspect("[data-testid='sessions-board']")
   expect(sessions).toMatchObject({
@@ -1045,8 +1055,6 @@ test('colored boards own vertical scrolling and keep complete material edges', a
   expect(sessions.scrollerScrollTop).toBeGreaterThan(0)
 
   await page.getByRole('tab', { name: 'Runtime' }).click()
-  await page.waitForTimeout(200)
-  await expect(page.getByTestId('runtime-board')).toBeVisible()
   const runtime = await inspect("[data-testid='runtime-board']", "[data-monitor-card='detail']")
   expect(runtime.boardOverflowY).toBe('hidden')
   expect(runtime.scrollerOverflowY).toBe('auto')
@@ -1058,7 +1066,6 @@ test('colored boards own vertical scrolling and keep complete material edges', a
   await expect.poll(() => servicesDetail.evaluate((scroller) => scroller.scrollTop)).toBe(0)
 
   await page.getByRole('button', { name: 'Setup' }).click()
-  await page.waitForTimeout(200)
   const setup = await inspect("[data-testid='settings-board'] .setup-detail-card", "[data-setup-card='detail']")
   expect(setup.boardOverflowY).toBe('hidden')
   expect(setup.scrollerOverflowY).toBe('auto')

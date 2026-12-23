@@ -1,0 +1,128 @@
+{
+  "ok": true,
+  "capabilities": {
+    "events": { "lifecycle": true, "turns": true, "tools": true, "compact": true, "llm": true },
+    "endpoints": { "snapshot": true, "sse": true },
+    "sessionActions": { "focusTerminal": false, "endSession": false, "dismissEnded": true }
+  },
+  "recent": [
+    {
+      "version": 2,
+      "id": "ready",
+      "type": "bridge_ready",
+      "timestamp": "2026-10-01T10:00:00.000Z",
+      "agentId": null,
+      "conversationId": null,
+      "data": { "port": 47621, "logFile": "/tmp/halo-fixture.ndjson", "ssePath": "/events", "healthPath": "/health" }
+    },
+    {
+      "version": 2,
+      "id": "letta-open",
+      "type": "conversation_open",
+      "timestamp": "2026-10-01T10:00:00.001Z",
+      "agentId": "main",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/Users/fixture/work/shared",
+      "model": "provider/letta",
+      "permissionMode": "default",
+      "runtime": {
+        "sourcePid": 42100,
+        "sourcePpid": 1,
+        "sourceKind": "lettaHost",
+        "sourceStartedAtMs": 1790848799000,
+        "herdr": {
+          "socketPath": "/tmp/fixture-herdr.sock",
+          "paneId": "w1:p1",
+          "sourcePid": 42100,
+          "sourceStartedAtMs": 1790848799000
+        }
+      },
+      "data": { "reason": "resume", "previousConversationId": "local-conv-prev" }
+    },
+    {
+      "version": 2,
+      "id": "letta-model",
+      "type": "llm_start",
+      "timestamp": "2026-10-01T10:00:00.002Z",
+      "agentId": "main",
+      "conversationId": "default",
+      "cwd": "/Users/fixture/.letta/lc-local-backend/memfs/memory",
+      "data": { "model": "provider/letta", "messageCount": 12, "contextWindow": 128000 }
+    },
+    {
+      "version": 2,
+      "id": "cursor-tool",
+      "type": "tool_start",
+      "timestamp": "2026-10-01T10:00:00.003Z",
+      "agentId": "cursor:one",
+      "agentName": "Cursor",
+      "conversationId": "cursor:one",
+      "cwd": "/Users/fixture/work/shared",
+      "runtime": { "sourcePid": 42101, "sourcePpid": 1, "sourceKind": "cursorHost", "sourceStartedAtMs": 1790848799000 },
+      "data": { "toolCallId": "tool-1", "toolName": "AskUserQuestion", "argKeys": ["questions"] }
+    },
+    {
+      "version": 2,
+      "id": "cursor-attention",
+      "type": "attention_requested",
+      "timestamp": "2026-10-01T10:00:00.003Z",
+      "agentId": "cursor:one",
+      "conversationId": "cursor:one",
+      "cwd": "/Users/fixture/work/shared",
+      "data": { "hookEventName": "AskUserQuestion", "source": "tool", "kind": "question", "toolName": "AskUserQuestion" }
+    },
+    {
+      "version": 2,
+      "id": "pi-settled",
+      "type": "turn_complete",
+      "timestamp": "2026-10-01T10:00:00.004Z",
+      "agentId": "pi:main",
+      "agentName": "Pi",
+      "conversationId": "pi:main",
+      "cwd": "/work/pi",
+      "model": "provider/pi",
+      "data": { "hookEventName": "agent_settled", "source": "pi-sdk" }
+    },
+    {
+      "version": 2,
+      "id": "pi-tasks",
+      "type": "task_snapshot",
+      "timestamp": "2026-10-01T10:00:01.000Z",
+      "agentId": "pi:main",
+      "agentName": "Pi",
+      "conversationId": "pi:main",
+      "cwd": "/discarded",
+      "model": "discarded",
+      "runtime": { "sourcePid": 123, "sourceKind": "piHost", "sourceStartedAtMs": 1 },
+      "data": {
+        "availability": "available",
+        "tasks": [
+          { "id": "task-1", "role": "implementer", "status": "running", "startedAt": 1790848800200, "completedAt": -1, "description": "discarded" },
+          { "id": "task-1", "role": "verifier", "status": "completed" },
+          { "id": "task-2", "type": "reviewer", "status": "stopped", "startedAt": 1.5, "completedAt": 1790848800980 },
+          { "id": "unsafe id", "role": "reviewer", "status": "running" }
+        ]
+      }
+    },
+    {
+      "version": 2,
+      "id": "ghost-task",
+      "type": "task_snapshot",
+      "timestamp": "2026-10-01T10:00:02.000Z",
+      "agentId": "pi:ghost",
+      "agentName": "Pi",
+      "conversationId": "pi:ghost",
+      "data": { "availability": "unavailable", "tasks": [] }
+    },
+    {
+      "version": 3,
+      "id": "future-protocol",
+      "type": "turn_start",
+      "timestamp": "2026-10-01T10:00:03.000Z",
+      "agentId": null,
+      "conversationId": "future",
+      "data": { "inputCount": 1 }
+    }
+  ]
+}

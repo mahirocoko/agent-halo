@@ -28,11 +28,24 @@ pnpm desktop:build      # Tauri native build
 pnpm desktop:install    # Build/install the macOS app
 ```
 
-Native Rust checks can run without launching the app:
+Run Rust checks for the existing Tauri crate without launching the app:
 
 ```bash
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
+
+## AppKit Native Preview
+
+Use the separate native verifier from the checkout root on macOS.
+
+```bash
+apps/native/verify.sh roots      # List Cargo workspace manifests once each
+apps/native/verify.sh manifest   # Print the source digest and per-file hashes
+apps/native/verify.sh check      # Check formatting, locked builds/checks, and synthetic tests
+apps/native/verify.sh smoke      # Explicitly run the integrated AppKit fixture in a GUI session
+```
+
+The native workspace has three members. Its standalone sibling crates have separate lockfiles and need their own checks. The verifier discovers both kinds of roots and runs tests serially with temporary fixture state. The [native preview guide](../apps/native/README.md) covers requirements, component demos, checkout-local packaging, coverage limits, and rollback. The existing Tauri install commands above still target the daily-use app.
 
 ## Linting and Formatting
 
@@ -88,4 +101,4 @@ For visible desktop changes, add:
 pnpm test:demo
 ```
 
-For bridge/native changes, add the relevant Rust/native build or install check. Do not claim browser checks prove native behavior.
+For Tauri bridge or native changes, add the relevant Tauri Rust, build, or install check. For AppKit preview changes, run `apps/native/verify.sh check` and use the opt-in smoke for integrated fixture coverage when appropriate. Hardware and live integrations require separate verification.

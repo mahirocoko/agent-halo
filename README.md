@@ -65,6 +65,8 @@ Agent Halo is an actively used personal macOS app, not a public packaged release
 
 The project still moves quickly. Session controls remain intentionally conservative: Agent Halo does not invent an “end session” capability before Letta exposes a stable scoped API. Services process control is a separate desktop-native boundary limited to exact current-user listener identities; it does not terminate a Letta conversation or enable bridge `sessionActions.endSession`.
 
+The [AppKit/Rust native preview](apps/native/README.md) is developed alongside the installed Tauri desktop app. It uses a separate preview bundle and settings store. Tauri remains the daily-use app and fallback.
+
 ## Architecture
 
 ```text
@@ -274,11 +276,13 @@ pnpm desktop:web
 open http://127.0.0.1:47622/?demo=1
 ```
 
-Run native Rust checks from the Tauri crate:
+Run Rust checks for the existing Tauri crate:
 
 ```bash
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
+
+For the separate AppKit preview, use `apps/native/verify.sh check` for locked Cargo checks and synthetic tests. See the [native development guide](apps/native/README.md) for workspace discovery, source manifests, isolated AppKit smoke, and preview packaging.
 
 The browser demo is useful for layout and interaction checks. Native behavior — mod install, Herdr/Ghostty focus, menu-bar behavior, transparent window sizing, display placement, camera permission/release, notifications, and real event streams — must be validated in the Tauri desktop app.
 
@@ -288,6 +292,7 @@ The browser demo is useful for layout and interaction checks. Native behavior �
 mods/agent-halo.js              Letta Code mod and local bridge
 packages/protocol/              Shared event and presence model
 apps/desktop/                   Tauri desktop notch overlay
+apps/native/                    AppKit preview, Rust crates, and native verifier
 apps/desktop/src/features/      Session, Pet, Pomodoro, Stopwatch, Movement, Usage, Runtime, and Setup owners
 apps/desktop/public/mediapipe/  Pinned offline Movement Break runtime/model assets
 apps/viewer/                    Terminal event viewer

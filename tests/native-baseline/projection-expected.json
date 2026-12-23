@@ -1,0 +1,1350 @@
+{
+  "checkpoints": [
+    {
+      "name": "interleaved-active",
+      "presence": {
+        "status": "thinking",
+        "conversationId": "pi:fixture",
+        "lastEventAt": "2023-11-14T22:13:20.012Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Question",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "attention",
+          "lastActivityAt": "2023-11-14T22:13:20.003Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.005Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "patch files",
+          "activityKind": "editing",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.007Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "attention",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "fixture",
+          "activityKind": "compact",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.010Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.012Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "attention",
+          "primary": "agent:fixture-letta-approval",
+          "sessions": [
+            "pi:fixture",
+            "agent:fixture-letta-approval",
+            "cursor:fixture",
+            "fixture-agy-conversation",
+            "agent:fixture-letta"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "working",
+          "primary": "codex:fixture",
+          "sessions": [
+            "codex:fixture"
+          ]
+        }
+      ],
+      "endedIdentities": [],
+      "sampleTargets": [
+        "41005:1699999940000:pi:fixture",
+        "41004:1699999940000:codex:fixture",
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41003:1699999940000:cursor:fixture",
+        "41002:1699999940000:fixture-agy-conversation",
+        "41001:1699999940000:agent:fixture-letta"
+      ]
+    },
+    {
+      "name": "attention-resolves",
+      "presence": {
+        "status": "thinking",
+        "conversationId": "agent:fixture-letta",
+        "lastEventAt": "2023-11-14T22:13:20.015Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "ask user complete",
+          "activityKind": "asking",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.015Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.005Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "patch files",
+          "activityKind": "editing",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.007Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "attention",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "fixture",
+          "activityKind": "compact",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.010Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.012Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "attention",
+          "primary": "agent:fixture-letta-approval",
+          "sessions": [
+            "agent:fixture-letta",
+            "pi:fixture",
+            "agent:fixture-letta-approval",
+            "cursor:fixture",
+            "fixture-agy-conversation"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "working",
+          "primary": "codex:fixture",
+          "sessions": [
+            "codex:fixture"
+          ]
+        }
+      ],
+      "endedIdentities": [],
+      "sampleTargets": [
+        "41001:1699999940000:agent:fixture-letta",
+        "41005:1699999940000:pi:fixture",
+        "41004:1699999940000:codex:fixture",
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41003:1699999940000:cursor:fixture",
+        "41002:1699999940000:fixture-agy-conversation"
+      ]
+    },
+    {
+      "name": "native-sample",
+      "presence": {
+        "status": "thinking",
+        "conversationId": "agent:fixture-letta",
+        "lastEventAt": "2023-11-14T22:13:20.015Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "ask user complete",
+          "activityKind": "asking",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.015Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.005Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "patch files",
+          "activityKind": "editing",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.007Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "fixture",
+          "activityKind": "compact",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.010Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.012Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "working",
+          "primary": "agent:fixture-letta",
+          "sessions": [
+            "agent:fixture-letta",
+            "pi:fixture",
+            "agent:fixture-letta-approval",
+            "cursor:fixture",
+            "fixture-agy-conversation"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "working",
+          "primary": "codex:fixture",
+          "sessions": [
+            "codex:fixture"
+          ]
+        }
+      ],
+      "endedIdentities": [
+        "41002:1699999940000:fixture-agy-conversation",
+        "41001:1699999940000:agent:fixture-letta-approval"
+      ],
+      "sampleTargets": [
+        "41001:1699999940000:agent:fixture-letta",
+        "41005:1699999940000:pi:fixture",
+        "41004:1699999940000:codex:fixture",
+        "41003:1699999940000:cursor:fixture"
+      ]
+    },
+    {
+      "name": "terminal-states-and-pid-replacement",
+      "presence": {
+        "status": "thinking",
+        "conversationId": "fixture-agy-conversation",
+        "lastEventAt": "2023-11-14T22:13:20.020Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-done",
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-new-host",
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-done",
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-error",
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-abort",
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.016Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.020Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.017Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "patch files failed",
+          "activityKind": "error",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "error",
+          "lastActivityAt": "2023-11-14T22:13:20.018Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "0.1s",
+          "activityKind": "model",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.019Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "error",
+          "primary": "codex:fixture",
+          "sessions": [
+            "codex:fixture"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "working",
+          "primary": "fixture-agy-conversation",
+          "sessions": [
+            "fixture-agy-conversation",
+            "pi:fixture",
+            "cursor:fixture",
+            "agent:fixture-letta",
+            "agent:fixture-letta-approval"
+          ]
+        }
+      ],
+      "endedIdentities": [
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41002:1699999940000:fixture-agy-conversation"
+      ],
+      "sampleTargets": [
+        "41002:1700000000019:fixture-agy-conversation"
+      ]
+    },
+    {
+      "name": "legacy-and-unscoped-identities",
+      "presence": {
+        "status": "attention",
+        "conversationId": null,
+        "lastEventAt": "2023-11-14T22:13:20.023Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-done",
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-new-host",
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-done",
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-error",
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-abort",
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ],
+        "agent:fixture-letta-other": [
+          "letta-other"
+        ],
+        "workspace:/fixtures/workspaces/cascade": [
+          "letta-workspace"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.016Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "1 input",
+          "activityKind": "thinking",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "working",
+          "lastActivityAt": "2023-11-14T22:13:20.020Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.017Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "patch files failed",
+          "activityKind": "error",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "error",
+          "lastActivityAt": "2023-11-14T22:13:20.018Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "0.1s",
+          "activityKind": "model",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.019Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-other",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.021Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "workspace:/fixtures/workspaces/cascade",
+          "project": "cascade",
+          "workspace": "/fixtures/workspaces/cascade",
+          "workspacePath": "/fixtures/workspaces/cascade",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.022Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "error",
+          "primary": "codex:fixture",
+          "sessions": [
+            "agent:fixture-letta-other",
+            "codex:fixture"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "working",
+          "primary": "fixture-agy-conversation",
+          "sessions": [
+            "fixture-agy-conversation",
+            "pi:fixture",
+            "cursor:fixture",
+            "agent:fixture-letta",
+            "agent:fixture-letta-approval"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/cascade",
+          "status": "idle",
+          "primary": "workspace:/fixtures/workspaces/cascade",
+          "sessions": [
+            "workspace:/fixtures/workspaces/cascade"
+          ]
+        }
+      ],
+      "endedIdentities": [
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41002:1699999940000:fixture-agy-conversation"
+      ],
+      "sampleTargets": [
+        "41002:1700000000019:fixture-agy-conversation"
+      ]
+    },
+    {
+      "name": "provider-error",
+      "presence": {
+        "status": "error",
+        "conversationId": "agent:fixture-letta",
+        "lastEventAt": "2023-11-14T22:13:20.026Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-error",
+          "letta-model",
+          "letta-done",
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-done",
+          "agy-new-host",
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-done",
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-error",
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-abort",
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ],
+        "agent:fixture-letta-other": [
+          "letta-other"
+        ],
+        "workspace:/fixtures/workspaces/cascade": [
+          "letta-workspace"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Fixture request failed · retryable",
+          "activityKind": "error",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "error",
+          "lastActivityAt": "2023-11-14T22:13:20.026Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.024Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.017Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "patch files failed",
+          "activityKind": "error",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "error",
+          "lastActivityAt": "2023-11-14T22:13:20.018Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "0.1s",
+          "activityKind": "model",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.019Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-other",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.021Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "workspace:/fixtures/workspaces/cascade",
+          "project": "cascade",
+          "workspace": "/fixtures/workspaces/cascade",
+          "workspacePath": "/fixtures/workspaces/cascade",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.022Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "error",
+          "primary": "agent:fixture-letta",
+          "sessions": [
+            "agent:fixture-letta",
+            "fixture-agy-conversation",
+            "pi:fixture",
+            "cursor:fixture",
+            "agent:fixture-letta-approval"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "error",
+          "primary": "codex:fixture",
+          "sessions": [
+            "agent:fixture-letta-other",
+            "codex:fixture"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/cascade",
+          "status": "idle",
+          "primary": "workspace:/fixtures/workspaces/cascade",
+          "sessions": [
+            "workspace:/fixtures/workspaces/cascade"
+          ]
+        }
+      ],
+      "endedIdentities": [
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41002:1699999940000:fixture-agy-conversation"
+      ],
+      "sampleTargets": []
+    },
+    {
+      "name": "sticky-completion",
+      "presence": {
+        "status": "closed",
+        "conversationId": "agent:fixture-letta",
+        "lastEventAt": "2023-11-14T22:13:20.016Z"
+      },
+      "registry": {
+        "agent:fixture-letta": [
+          "letta-error",
+          "letta-model",
+          "letta-done",
+          "letta-resume",
+          "letta-question",
+          "letta-tool",
+          "letta-open"
+        ],
+        "fixture-agy-conversation": [
+          "agy-done",
+          "agy-new-host",
+          "agy-turn",
+          "agy-open"
+        ],
+        "cursor:fixture": [
+          "cursor-close",
+          "cursor-done",
+          "cursor-tool",
+          "cursor-open"
+        ],
+        "agent:fixture-letta-approval": [
+          "letta-approval"
+        ],
+        "codex:fixture": [
+          "codex-error",
+          "codex-compact",
+          "codex-open"
+        ],
+        "pi:fixture": [
+          "pi-abort",
+          "pi-turn",
+          "pi-open",
+          "pi-tasks"
+        ],
+        "agent:fixture-letta-other": [
+          "letta-other"
+        ],
+        "workspace:/fixtures/workspaces/cascade": [
+          "letta-workspace"
+        ]
+      },
+      "sessions": [
+        {
+          "conversationId": "agent:fixture-letta",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Fixture request failed · retryable",
+          "activityKind": "error",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.026Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "fixture-agy-conversation",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "turn complete",
+          "activityKind": "done",
+          "model": "agy/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.024Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "cursor:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "quit",
+          "activityKind": "done",
+          "model": "cursor/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.027Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "Approval needed",
+          "activityKind": "attention",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.008Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "codex:fixture",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "patch files failed",
+          "activityKind": "error",
+          "model": "codex/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "inactive",
+          "lastActivityAt": "2023-11-14T22:13:20.018Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "pi:fixture",
+          "project": "atlas",
+          "workspace": "/fixtures/workspaces/atlas",
+          "workspacePath": "/fixtures/workspaces/atlas",
+          "detail": "0.1s",
+          "activityKind": "model",
+          "model": "pi/fixture-model",
+          "tasks": {
+            "availability": "available",
+            "tasks": [
+              {
+                "id": "fixture-task",
+                "role": "reviewer",
+                "status": "running",
+                "startedAt": 1700000000012,
+                "completedAt": null
+              }
+            ],
+            "omittedCount": 0
+          },
+          "tasksObservedAt": "2023-11-14T22:13:20.014Z",
+          "status": "done",
+          "lastActivityAt": "2023-11-14T22:13:20.019Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "agent:fixture-letta-other",
+          "project": "boreal",
+          "workspace": "/fixtures/workspaces/boreal",
+          "workspacePath": "/fixtures/workspaces/boreal",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.021Z",
+          "herdrTarget": null
+        },
+        {
+          "conversationId": "workspace:/fixtures/workspaces/cascade",
+          "project": "cascade",
+          "workspace": "/fixtures/workspaces/cascade",
+          "workspacePath": "/fixtures/workspaces/cascade",
+          "detail": "startup",
+          "activityKind": "session",
+          "model": "letta/fixture-model",
+          "tasks": null,
+          "tasksObservedAt": null,
+          "status": "idle",
+          "lastActivityAt": "2023-11-14T22:13:20.022Z",
+          "herdrTarget": null
+        }
+      ],
+      "groups": [
+        {
+          "key": "cwd:/fixtures/workspaces/atlas",
+          "status": "done",
+          "primary": "cursor:fixture",
+          "sessions": [
+            "cursor:fixture",
+            "agent:fixture-letta",
+            "fixture-agy-conversation",
+            "pi:fixture",
+            "agent:fixture-letta-approval"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/cascade",
+          "status": "idle",
+          "primary": "workspace:/fixtures/workspaces/cascade",
+          "sessions": [
+            "workspace:/fixtures/workspaces/cascade"
+          ]
+        },
+        {
+          "key": "cwd:/fixtures/workspaces/boreal",
+          "status": "idle",
+          "primary": "agent:fixture-letta-other",
+          "sessions": [
+            "agent:fixture-letta-other",
+            "codex:fixture"
+          ]
+        }
+      ],
+      "endedIdentities": [
+        "41001:1699999940000:agent:fixture-letta-approval",
+        "41002:1699999940000:fixture-agy-conversation"
+      ],
+      "sampleTargets": []
+    }
+  ],
+  "timeouts": [
+    {
+      "event": "agy-turn",
+      "thresholdMs": 120000,
+      "statuses": [
+        "working",
+        "working",
+        "inactive"
+      ]
+    },
+    {
+      "event": "letta-model",
+      "thresholdMs": 600000,
+      "statuses": [
+        "working",
+        "working",
+        "inactive"
+      ]
+    },
+    {
+      "event": "codex-compact",
+      "thresholdMs": 600000,
+      "statuses": [
+        "working",
+        "working",
+        "inactive"
+      ]
+    },
+    {
+      "event": "cursor-tool",
+      "thresholdMs": 1800000,
+      "statuses": [
+        "working",
+        "working",
+        "inactive"
+      ]
+    },
+    {
+      "event": "letta-approval",
+      "thresholdMs": 30000,
+      "statuses": [
+        "attention",
+        "attention",
+        "attention"
+      ]
+    }
+  ]
+}

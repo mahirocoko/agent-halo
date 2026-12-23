@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "values": {
+    "agent-halo.usage-settings": {
+      "refreshMs": 3600000,
+      "usageMode": "used",
+      "resetMode": "relative",
+      "timeFormat": "auto"
+    },
+    "agent-halo.system-keep-awake-mode": "off",
+    "agent-halo.stopwatch": {
+      "schemaVersion": 1,
+      "status": "paused",
+      "accumulatedMs": 31536000000,
+      "runningSince": null,
+      "sessionStartedAt": 1780000000000
+    },
+    "agent-halo.stopwatch-history": {
+      "schemaVersion": 1,
+      "entries": [
+        {
+          "id": "long-run",
+          "startedAt": 1748463999999,
+          "endedAt": 1780000000000,
+          "durationMs": 31536000000
+        },
+        {
+          "id": "short-run",
+          "startedAt": 1779999980000,
+          "endedAt": 1779999990000,
+          "durationMs": 10000
+        }
+      ]
+    }
+  }
+}

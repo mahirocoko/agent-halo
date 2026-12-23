@@ -1,0 +1,789 @@
+{
+  "schemaVersion": 1,
+  "protocolVersion": 2,
+  "baselineCommit": "7420211d00fdea70c83a4acdb733d28997bb3b28",
+  "events": [
+    {
+      "version": 2,
+      "id": "letta-open",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.001Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-tool",
+      "type": "tool_start",
+      "timestamp": "2023-11-14T22:13:20.002Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "toolCallId": "fixture-call",
+        "toolName": "ApplyPatch",
+        "argKeys": []
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-question",
+      "type": "attention_requested",
+      "timestamp": "2023-11-14T22:13:20.003Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "hookEventName": "AskUserQuestion",
+        "source": "tool",
+        "kind": "question",
+        "toolName": "AskUserQuestion",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "agy-open",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.004Z",
+      "agentId": null,
+      "agentName": null,
+      "conversationId": "fixture-agy-conversation",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "agy/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41002,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "agyHost"
+      },
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "agy-turn",
+      "type": "turn_start",
+      "timestamp": "2023-11-14T22:13:20.005Z",
+      "agentId": null,
+      "agentName": null,
+      "conversationId": "fixture-agy-conversation",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "agy/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41002,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "agyHost"
+      },
+      "data": {
+        "inputCount": 1
+      }
+    },
+    {
+      "version": 2,
+      "id": "cursor-open",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.006Z",
+      "agentId": "cursor:fixture",
+      "agentName": "Cursor",
+      "conversationId": "cursor:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "cursor/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41003,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "cursorHost"
+      },
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "cursor-tool",
+      "type": "tool_start",
+      "timestamp": "2023-11-14T22:13:20.007Z",
+      "agentId": "cursor:fixture",
+      "agentName": "Cursor",
+      "conversationId": "cursor:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "cursor/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41003,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "cursorHost"
+      },
+      "data": {
+        "toolCallId": "fixture-call",
+        "toolName": "ApplyPatch",
+        "argKeys": []
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-approval",
+      "type": "attention_requested",
+      "timestamp": "2023-11-14T22:13:20.008Z",
+      "agentId": "fixture-letta-approval",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "hookEventName": "PermissionRequest",
+        "source": "hook",
+        "kind": "approval",
+        "toolName": "exec_command",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "codex-open",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.009Z",
+      "agentId": "codex:fixture",
+      "agentName": "Codex",
+      "conversationId": "codex:fixture",
+      "cwd": "/fixtures/workspaces/boreal",
+      "model": "codex/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41004,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "codexHost"
+      },
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "codex-compact",
+      "type": "compact_start",
+      "timestamp": "2023-11-14T22:13:20.010Z",
+      "agentId": "codex:fixture",
+      "agentName": "Codex",
+      "conversationId": "codex:fixture",
+      "cwd": "/fixtures/workspaces/boreal",
+      "model": "codex/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41004,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "codexHost"
+      },
+      "data": {
+        "trigger": "fixture"
+      }
+    },
+    {
+      "version": 2,
+      "id": "pi-open",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.011Z",
+      "agentId": "pi:fixture",
+      "agentName": "Pi",
+      "conversationId": "pi:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "pi/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41005,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "piHost"
+      },
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "pi-turn",
+      "type": "turn_start",
+      "timestamp": "2023-11-14T22:13:20.012Z",
+      "agentId": "pi:fixture",
+      "agentName": "Pi",
+      "conversationId": "pi:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "pi/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41005,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "piHost"
+      },
+      "data": {
+        "inputCount": 1
+      }
+    },
+    {
+      "version": 2,
+      "id": "pi-tasks-old",
+      "type": "task_snapshot",
+      "timestamp": "2023-11-14T22:13:20.013Z",
+      "agentId": "pi:fixture",
+      "agentName": "Pi",
+      "conversationId": "pi:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "pi/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41005,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "piHost"
+      },
+      "data": {
+        "availability": "unavailable",
+        "tasks": []
+      }
+    },
+    {
+      "version": 2,
+      "id": "pi-tasks",
+      "type": "task_snapshot",
+      "timestamp": "2023-11-14T22:13:20.014Z",
+      "agentId": "pi:fixture",
+      "agentName": "Pi",
+      "conversationId": "pi:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "pi/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41005,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "piHost"
+      },
+      "data": {
+        "availability": "available",
+        "tasks": [
+          {
+            "id": "fixture-task",
+            "role": "reviewer",
+            "status": "running",
+            "startedAt": 1700000000012,
+            "completedAt": null
+          }
+        ]
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-resume",
+      "type": "tool_end",
+      "timestamp": "2023-11-14T22:13:20.015Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "toolCallId": "fixture-question",
+        "toolName": "AskUserQuestion",
+        "status": "success",
+        "outputLength": 0
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-done",
+      "type": "turn_stop",
+      "timestamp": "2023-11-14T22:13:20.016Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "hookEventName": "Stop",
+        "source": "hook",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "cursor-done",
+      "type": "turn_complete",
+      "timestamp": "2023-11-14T22:13:20.017Z",
+      "agentId": "cursor:fixture",
+      "agentName": "Cursor",
+      "conversationId": "cursor:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "cursor/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41003,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "cursorHost"
+      },
+      "data": {
+        "hookEventName": "Stop",
+        "source": "hook",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "codex-error",
+      "type": "tool_end",
+      "timestamp": "2023-11-14T22:13:20.018Z",
+      "agentId": "codex:fixture",
+      "agentName": "Codex",
+      "conversationId": "codex:fixture",
+      "cwd": "/fixtures/workspaces/boreal",
+      "model": "codex/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41004,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "codexHost"
+      },
+      "data": {
+        "toolCallId": "fixture-call",
+        "toolName": "ApplyPatch",
+        "status": "error",
+        "outputLength": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "pi-abort",
+      "type": "llm_end",
+      "timestamp": "2023-11-14T22:13:20.019Z",
+      "agentId": "pi:fixture",
+      "agentName": "Pi",
+      "conversationId": "pi:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "pi/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41005,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "piHost"
+      },
+      "data": {
+        "model": "pi/fixture-model",
+        "stopReason": "aborted_stop",
+        "durationMs": 7,
+        "usage": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "agy-new-host",
+      "type": "turn_start",
+      "timestamp": "2023-11-14T22:13:20.020Z",
+      "agentId": null,
+      "agentName": null,
+      "conversationId": "fixture-agy-conversation",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "agy/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41002,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1700000000019,
+        "sourceKind": "agyHost"
+      },
+      "data": {
+        "inputCount": 1
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-other",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.021Z",
+      "agentId": "fixture-letta-other",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/boreal",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": null,
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-workspace",
+      "type": "conversation_open",
+      "timestamp": "2023-11-14T22:13:20.022Z",
+      "agentId": null,
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/cascade",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": null,
+      "data": {
+        "reason": "startup",
+        "previousConversationId": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-unscoped",
+      "type": "attention_requested",
+      "timestamp": "2023-11-14T22:13:20.023Z",
+      "agentId": null,
+      "agentName": "Letta",
+      "conversationId": null,
+      "cwd": null,
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": null,
+      "data": {
+        "hookEventName": "PermissionRequest",
+        "source": "hook",
+        "kind": "approval",
+        "toolName": "exec_command",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "agy-done",
+      "type": "turn_complete",
+      "timestamp": "2023-11-14T22:13:20.024Z",
+      "agentId": null,
+      "agentName": null,
+      "conversationId": "fixture-agy-conversation",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "agy/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41002,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "agyHost"
+      },
+      "data": {
+        "hookEventName": "Stop",
+        "source": "hook",
+        "message": null
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-model",
+      "type": "llm_start",
+      "timestamp": "2023-11-14T22:13:20.025Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "model": "letta/fixture-model",
+        "messageCount": 2,
+        "contextWindow": 100000
+      }
+    },
+    {
+      "version": 2,
+      "id": "letta-error",
+      "type": "llm_end",
+      "timestamp": "2023-11-14T22:13:20.026Z",
+      "agentId": "fixture-letta",
+      "agentName": "Letta",
+      "conversationId": "default",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "letta/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41001,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "lettaHost"
+      },
+      "data": {
+        "model": "letta/fixture-model",
+        "stopReason": "llm_api_error",
+        "durationMs": 1,
+        "usage": null,
+        "error": {
+          "message": "Fixture request failed",
+          "errorType": "llm_error",
+          "retryable": true
+        }
+      }
+    },
+    {
+      "version": 2,
+      "id": "cursor-close",
+      "type": "conversation_close",
+      "timestamp": "2023-11-14T22:13:20.027Z",
+      "agentId": "cursor:fixture",
+      "agentName": "Cursor",
+      "conversationId": "cursor:fixture",
+      "cwd": "/fixtures/workspaces/atlas",
+      "model": "cursor/fixture-model",
+      "permissionMode": null,
+      "runtime": {
+        "sourcePid": 41003,
+        "sourcePpid": null,
+        "sourceStartedAtMs": 1699999940000,
+        "sourceKind": "cursorHost"
+      },
+      "data": {
+        "reason": "quit",
+        "durationMs": 20,
+        "messageCount": 2,
+        "toolCallCount": 0
+      }
+    }
+  ],
+  "projection": [
+    {
+      "name": "interleaved-active",
+      "now": "2023-11-14T22:13:20.014Z",
+      "deliver": [
+        "letta-open",
+        "letta-tool",
+        "letta-question",
+        "agy-open",
+        "agy-turn",
+        "cursor-open",
+        "cursor-tool",
+        "letta-approval",
+        "codex-open",
+        "codex-compact",
+        "pi-open",
+        "pi-turn",
+        "pi-tasks-old",
+        "pi-tasks"
+      ],
+      "samples": []
+    },
+    {
+      "name": "attention-resolves",
+      "now": "2023-11-14T22:13:20.015Z",
+      "deliver": [
+        "letta-resume"
+      ],
+      "samples": []
+    },
+    {
+      "name": "native-sample",
+      "now": "2023-11-14T22:13:20.015Z",
+      "deliver": [],
+      "samples": [
+        {
+          "conversationId": "fixture-agy-conversation",
+          "status": "pidReused"
+        },
+        {
+          "conversationId": "agent:fixture-letta-approval",
+          "status": "missing"
+        },
+        {
+          "conversationId": "codex:fixture",
+          "status": "unavailable"
+        }
+      ]
+    },
+    {
+      "name": "terminal-states-and-pid-replacement",
+      "now": "2023-11-14T22:13:20.020Z",
+      "deliver": [
+        "letta-done",
+        "cursor-done",
+        "codex-error",
+        "pi-abort",
+        "agy-new-host"
+      ],
+      "samples": []
+    },
+    {
+      "name": "legacy-and-unscoped-identities",
+      "now": "2023-11-14T22:13:20.023Z",
+      "deliver": [
+        "letta-other",
+        "letta-workspace",
+        "letta-unscoped"
+      ],
+      "samples": []
+    },
+    {
+      "name": "provider-error",
+      "now": "2023-11-14T22:13:20.026Z",
+      "deliver": [
+        "agy-done",
+        "letta-model",
+        "letta-error"
+      ],
+      "samples": []
+    },
+    {
+      "name": "sticky-completion",
+      "now": "2023-11-14T22:53:20.000Z",
+      "deliver": [
+        "cursor-close",
+        "pi-tasks-old",
+        "letta-done"
+      ],
+      "samples": []
+    }
+  ],
+  "timeoutProjections": [
+    {
+      "event": "agy-turn",
+      "timeoutMs": 120000
+    },
+    {
+      "event": "letta-model",
+      "timeoutMs": 600000
+    },
+    {
+      "event": "codex-compact",
+      "timeoutMs": 600000
+    },
+    {
+      "event": "cursor-tool",
+      "timeoutMs": 1800000
+    },
+    {
+      "event": "letta-approval",
+      "timeoutMs": 30000
+    }
+  ],
+  "reconnect": [
+    {
+      "name": "initial-snapshot",
+      "snapshotRequest": 1,
+      "snapshot": [
+        "letta-open",
+        "letta-tool"
+      ]
+    },
+    {
+      "name": "open-resnapshots",
+      "signal": "open",
+      "snapshotRequest": 2,
+      "snapshot": [
+        "letta-open",
+        "letta-tool"
+      ]
+    },
+    {
+      "name": "retryable-error",
+      "signal": "error"
+    },
+    {
+      "name": "reopen-races-snapshot",
+      "signal": "open",
+      "snapshotRequest": 3,
+      "live": "letta-done",
+      "snapshot": [
+        "letta-open",
+        "letta-tool",
+        "letta-other"
+      ]
+    },
+    {
+      "name": "malformed-live-event",
+      "malformed": true
+    },
+    {
+      "name": "closed-stream",
+      "signal": "closed"
+    },
+    {
+      "name": "reopen-hydrates-missed-event",
+      "signal": "open",
+      "snapshotRequest": 4,
+      "snapshot": [
+        "letta-open",
+        "letta-tool",
+        "cursor-open",
+        "letta-done",
+        "letta-other",
+        "cursor-close"
+      ]
+    }
+  ]
+}

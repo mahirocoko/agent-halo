@@ -1,0 +1,35 @@
+[package]
+name = "halo-movement"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+objc2 = "0.6.4"
+objc2-av-foundation = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "dispatch2", "objc2-core-foundation", "objc2-core-media", "objc2-quartz-core",
+    "AVCaptureDevice", "AVCaptureInput", "AVCaptureOutputBase", "AVCaptureSession", "AVCaptureSessionPreset",
+    "AVCaptureVideoDataOutput", "AVCaptureVideoPreviewLayer", "AVMediaFormat",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMSampleBuffer"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSDictionary", "NSError", "NSNotification", "NSObject", "NSOperation", "NSString", "NSGeometry", "block2", "objc2-core-foundation"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "objc2-core-foundation"] }
+objc2-vision = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "objc2-core-media", "objc2-core-video", "objc2-core-graphics",
+    "VNDetectHumanBodyPoseRequest", "VNObservation",
+    "VNDetectedPoint", "VNRequest", "VNRequestHandler", "VNTypes", "VNGeometry",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-media = { version = "0.3.2", default-features = false, features = [
+    "CMFormatDescription", "CMSampleBuffer", "CMTime", "objc2-core-video",
+] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = [
+    "std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn",
+] }

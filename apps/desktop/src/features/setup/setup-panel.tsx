@@ -49,6 +49,8 @@ import {
   type HaloPetSemanticState,
 } from '../session/pet-motion'
 import { displayResolutionLabel, type IDisplayStateSnapshot } from './display'
+import { LegacySettingsExportRow } from './legacy-settings-export-row'
+import type { ILegacySettingsExport } from './use-legacy-settings-export'
 
 type SetupCategory = 'connection' | 'pet' | 'display'
 const SETUP_CATEGORIES: SetupCategory[] = ['connection', 'pet', 'display']
@@ -146,6 +148,7 @@ export interface ISetupPanelProps {
   cursorHookStatus: { path: string | null; installed: boolean | null }
   codexHookStatus: { path: string | null; installed: boolean | null }
   nativeAction: { bridgeOnline: boolean | null; message: string | null }
+  settingsExport: ILegacySettingsExport
   pet: HaloPetName
   haloBotLoadout: HaloBotLoadout
   completionPetEnabled: boolean
@@ -211,6 +214,7 @@ export const SetupPanel = ({
   cursorHookStatus,
   codexHookStatus,
   nativeAction,
+  settingsExport,
   onBatterySleepChange,
   onBatterySleepThresholdChange,
   closedLidStartPending,
@@ -516,110 +520,37 @@ export const SetupPanel = ({
                     Check
                   </button>
                 </div>
-                <div className="setup-row">
-                  <span className="status-slot">
-                    <Download className="setup-icon" size={14} strokeWidth={2.3} />
-                  </span>
-                  <span className="setup-copy">
-                    <span className="setup-title">Letta mod</span>
-                    <span className="setup-detail">
-                      {modStatus.installed === true
-                        ? `Installed · ${shortenPath(modStatus.path)}`
-                        : modStatus.installed === false
-                          ? `Not installed · ${shortenPath(modStatus.path)}`
+                {[
+                  { title: 'Letta mod', status: modStatus, install: onInstallMod },
+                  { title: 'AGY hooks', status: agyHookStatus, install: onInstallAgyHooks },
+                  { title: 'Cursor hooks', status: cursorHookStatus, install: onInstallCursorHooks },
+                  { title: 'Codex hooks', status: codexHookStatus, install: onInstallCodexHooks },
+                ].map(({ title, status, install }) => (
+                  <div className="setup-row" key={title}>
+                    <span className="status-slot">
+                      <Download className="setup-icon" size={14} strokeWidth={2.3} />
+                    </span>
+                    <span className="setup-copy">
+                      <span className="setup-title">{title}</span>
+                      <span className="setup-detail">
+                        {typeof status.installed === 'boolean'
+                          ? `${status.installed ? 'Installed' : 'Not installed'} · ${shortenPath(status.path)}`
                           : canUseNativeControls
                             ? 'Checking install state'
                             : 'Tauri runtime needed'}
+                      </span>
                     </span>
-                  </span>
-                  <button
-                    className="pill-btn accent"
-                    type="button"
-                    onClick={onInstallMod}
-                    data-tauri-drag-region="false"
-                  >
-                    <Download size={12} strokeWidth={2.3} />
-                    {modStatus.installed ? 'Reinstall' : 'Install'}
-                  </button>
-                </div>
-                <div className="setup-row">
-                  <span className="status-slot">
-                    <Download className="setup-icon" size={14} strokeWidth={2.3} />
-                  </span>
-                  <span className="setup-copy">
-                    <span className="setup-title">AGY hooks</span>
-                    <span className="setup-detail">
-                      {agyHookStatus.installed === true
-                        ? `Installed · ${shortenPath(agyHookStatus.path)}`
-                        : agyHookStatus.installed === false
-                          ? `Not installed · ${shortenPath(agyHookStatus.path)}`
-                          : canUseNativeControls
-                            ? 'Checking install state'
-                            : 'Tauri runtime needed'}
-                    </span>
-                  </span>
-                  <button
-                    className="pill-btn accent"
-                    type="button"
-                    onClick={onInstallAgyHooks}
-                    data-tauri-drag-region="false"
-                  >
-                    <Download size={12} strokeWidth={2.3} />
-                    {agyHookStatus.installed ? 'Reinstall' : 'Install'}
-                  </button>
-                </div>
-                <div className="setup-row">
-                  <span className="status-slot">
-                    <Download className="setup-icon" size={14} strokeWidth={2.3} />
-                  </span>
-                  <span className="setup-copy">
-                    <span className="setup-title">Cursor hooks</span>
-                    <span className="setup-detail">
-                      {cursorHookStatus.installed === true
-                        ? `Installed · ${shortenPath(cursorHookStatus.path)}`
-                        : cursorHookStatus.installed === false
-                          ? `Not installed · ${shortenPath(cursorHookStatus.path)}`
-                          : canUseNativeControls
-                            ? 'Checking install state'
-                            : 'Tauri runtime needed'}
-                    </span>
-                  </span>
-                  <button
-                    className="pill-btn accent"
-                    type="button"
-                    onClick={onInstallCursorHooks}
-                    data-tauri-drag-region="false"
-                  >
-                    <Download size={12} strokeWidth={2.3} />
-                    {cursorHookStatus.installed ? 'Reinstall' : 'Install'}
-                  </button>
-                </div>
-                <div className="setup-row">
-                  <span className="status-slot">
-                    <Download className="setup-icon" size={14} strokeWidth={2.3} />
-                  </span>
-                  <span className="setup-copy">
-                    <span className="setup-title">Codex hooks</span>
-                    <span className="setup-detail">
-                      {codexHookStatus.installed === true
-                        ? `Installed · ${shortenPath(codexHookStatus.path)}`
-                        : codexHookStatus.installed === false
-                          ? `Not installed · ${shortenPath(codexHookStatus.path)}`
-                          : canUseNativeControls
-                            ? 'Checking install state'
-                            : 'Tauri runtime needed'}
-                    </span>
-                  </span>
-                  <button
-                    className="pill-btn accent"
-                    type="button"
-                    onClick={onInstallCodexHooks}
-                    data-tauri-drag-region="false"
-                  >
-                    <Download size={12} strokeWidth={2.3} />
-                    {codexHookStatus.installed ? 'Reinstall' : 'Install'}
-                  </button>
-                </div>
+                    <button
+                      className="pill-btn accent"
+                      type="button"
+                      onClick={install}
+                      data-tauri-drag-region="false"
+                    >
+                      <Download size={12} strokeWidth={2.3} />
+                      {status.installed ? 'Reinstall' : 'Install'}
+                    </button>
+                  </div>
+                ))}
                 <div className="setup-row passive">
                   <span className="status-slot">
                     <ArrowRight className="setup-icon" size={14} strokeWidth={2.3} />
@@ -1130,6 +1061,9 @@ export const SetupPanel = ({
                   onEnableRequested={onClosedLidEnableRequested}
                 />
               </>
+            ) : null}
+            {canUseNativeControls && activeCategory === 'connection' ? (
+              <LegacySettingsExportRow {...settingsExport} />
             ) : null}
           </div>
         </BoardScroll>

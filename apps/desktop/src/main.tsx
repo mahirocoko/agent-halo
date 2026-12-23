@@ -100,6 +100,7 @@ import type {
   IWorkspaceSessionGroup,
 } from './features/session/types'
 import type { IDisplayStateSnapshot } from './features/setup/display'
+import { useLegacySettingsExport } from './features/setup/use-legacy-settings-export'
 import { useStopwatch } from './features/stopwatch/use-stopwatch'
 import { readUsageSettings, writeUsageSettings } from './features/usage/adapters'
 import { AgentUsageList } from './features/usage/components'
@@ -137,7 +138,14 @@ const DEFAULT_CLOSED_NOTCH_HEIGHT = 36
 const MIN_LIVE_ACTIVITY_WING_WIDTH = 66
 const MAX_LIVE_ACTIVITY_WING_WIDTH = 110
 const LIVE_ACTIVITY_TEXT_WIDTH_BUFFER = 52
-type MainPanelTab = 'sessions' | 'pomodoro' | 'usage' | 'runtime' | 'services'
+const MAIN_PANEL_TABS = [
+  { id: 'sessions', label: 'Sessions', icon: List },
+  { id: 'pomodoro', label: 'Focus', icon: Timer },
+  { id: 'usage', label: 'Usage', icon: BarChart3 },
+  { id: 'runtime', label: 'Runtime', icon: Activity },
+  { id: 'services', label: 'Services', icon: Server },
+] as const
+type MainPanelTab = (typeof MAIN_PANEL_TABS)[number]['id']
 type PanelWidthView = MainPanelTab | 'session-detail' | 'setup'
 
 const PANEL_WINDOW_WIDTH = 1040
@@ -336,6 +344,7 @@ const App = () => {
   const [hoverExpandSuppressed, setHoverExpandSuppressed] = useState(false)
   const [activeMainTab, setActiveMainTab] = useState<MainPanelTab>('sessions')
   const [setupOpen, setSetupOpen] = useState(false)
+  const settingsExport = useLegacySettingsExport()
   const [closedLidStart, setClosedLidStart] = useState<{
     request: Promise<string | null> | null
     error: string | null
@@ -1604,16 +1613,16 @@ const App = () => {
   const handleMainTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, currentTab: MainPanelTab) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
-    const tabs: MainPanelTab[] = ['sessions', 'pomodoro', 'usage', 'runtime', 'services']
-    const currentIndex = tabs.indexOf(currentTab)
+    const tabs = MAIN_PANEL_TABS
+    const currentIndex = tabs.findIndex(({ id }) => id === currentTab)
     const nextTab =
       event.key === 'Home'
         ? tabs[0]
         : event.key === 'End'
           ? (tabs.at(-1) ?? tabs[0])
           : tabs[(currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
-    activateMainTab(nextTab)
-    window.requestAnimationFrame(() => document.getElementById(`main-tab-${nextTab}`)?.focus())
+    activateMainTab(nextTab.id)
+    window.requestAnimationFrame(() => document.getElementById(`main-tab-${nextTab.id}`)?.focus())
   }
 
   const handleSurfaceKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -1873,57 +1882,18 @@ const App = () => {
     else requestRemoveInactiveSessionGroup(groupKey, group)
   }
 
-  const loadModStatus = async () => {
+  const loadInstallStatus = async (command: string, update: (status: IModStatus) => void) => {
+    const unavailable = { path: null, installed: null }
     if (!canUseNativeControls) {
-      setModStatus({ path: null, installed: null })
+      update(unavailable)
       return
     }
 
     try {
-      const [path, installed] = await invoke<[string, boolean]>('agent_halo_mod_status')
-      setModStatus({ path, installed })
+      const [path, installed] = await invoke<[string, boolean]>(command)
+      update({ path, installed })
     } catch {
-      setModStatus({ path: null, installed: null })
-    }
-  }
-
-  const loadAgyHookStatus = async () => {
-    if (!canUseNativeControls) {
-      setAgyHookStatus({ path: null, installed: null })
-      return
-    }
-
-    try {
-      const [path, installed] = await invoke<[string, boolean]>('agent_halo_agy_hook_status')
-      setAgyHookStatus({ path, installed })
-    } catch {
-      setAgyHookStatus({ path: null, installed: null })
-    }
-  }
-
-  const loadCursorHookStatus = async () => {
-    if (!canUseNativeControls) {
-      setCursorHookStatus({ path: null, installed: null })
-      return
-    }
-    try {
-      const [path, installed] = await invoke<[string, boolean]>('agent_halo_cursor_hook_status')
-      setCursorHookStatus({ path, installed })
-    } catch {
-      setCursorHookStatus({ path: null, installed: null })
-    }
-  }
-
-  const loadCodexHookStatus = async () => {
-    if (!canUseNativeControls) {
-      setCodexHookStatus({ path: null, installed: null })
-      return
-    }
-    try {
-      const [path, installed] = await invoke<[string, boolean]>('agent_halo_codex_hook_status')
-      setCodexHookStatus({ path, installed })
-    } catch {
-      setCodexHookStatus({ path: null, installed: null })
+      update(unavailable)
     }
   }
 
@@ -2000,76 +1970,24 @@ const App = () => {
     }
   }
 
-  const installMod = async () => {
+  const installIntegration = async (
+    command: string,
+    update: (status: IModStatus) => void,
+    failureMessage: string,
+    installedSuffix = '',
+  ) => {
+    const { bridgeOnline } = nativeAction
     if (!canUseNativeControls) {
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: 'Open with pnpm desktop:dev' })
+      setNativeAction({ bridgeOnline, message: 'Open with pnpm desktop:dev' })
       return
     }
 
     try {
-      const path = await invoke<string>('install_agent_halo_mod')
-      setModStatus({ path, installed: true })
-      setNativeAction({
-        bridgeOnline: nativeAction.bridgeOnline,
-        message: `Installed → ${shortenPath(path)} · reload Letta Code`,
-      })
+      const path = await invoke<string>(command)
+      update({ path, installed: true })
+      setNativeAction({ bridgeOnline, message: `Installed → ${shortenPath(path)}${installedSuffix}` })
     } catch (error) {
-      setNativeAction({
-        bridgeOnline: nativeAction.bridgeOnline,
-        message: error instanceof Error ? error.message : 'Install failed; run pnpm mod:install',
-      })
-    }
-  }
-
-  const installAgyHooks = async () => {
-    if (!canUseNativeControls) {
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: 'Open with pnpm desktop:dev' })
-      return
-    }
-
-    try {
-      const path = await invoke<string>('install_agent_halo_agy_hooks')
-      setAgyHookStatus({ path, installed: true })
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: `Installed → ${shortenPath(path)}` })
-    } catch (error) {
-      setNativeAction({
-        bridgeOnline: nativeAction.bridgeOnline,
-        message: error instanceof Error ? error.message : 'AGY hooks install failed',
-      })
-    }
-  }
-
-  const installCursorHooks = async () => {
-    if (!canUseNativeControls) {
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: 'Open with pnpm desktop:dev' })
-      return
-    }
-    try {
-      const path = await invoke<string>('install_agent_halo_cursor_hooks')
-      setCursorHookStatus({ path, installed: true })
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: `Installed → ${shortenPath(path)}` })
-    } catch (error) {
-      setNativeAction({
-        bridgeOnline: nativeAction.bridgeOnline,
-        message: error instanceof Error ? error.message : 'Cursor hooks install failed',
-      })
-    }
-  }
-
-  const installCodexHooks = async () => {
-    if (!canUseNativeControls) {
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: 'Open with pnpm desktop:dev' })
-      return
-    }
-    try {
-      const path = await invoke<string>('install_agent_halo_codex_hooks')
-      setCodexHookStatus({ path, installed: true })
-      setNativeAction({ bridgeOnline: nativeAction.bridgeOnline, message: `Installed → ${shortenPath(path)}` })
-    } catch (error) {
-      setNativeAction({
-        bridgeOnline: nativeAction.bridgeOnline,
-        message: error instanceof Error ? error.message : 'Codex hooks install failed',
-      })
+      setNativeAction({ bridgeOnline, message: error instanceof Error ? error.message : failureMessage })
     }
   }
 
@@ -2098,10 +2016,10 @@ const App = () => {
 
   useEffect(() => {
     if (setupOpen) {
-      void loadModStatus()
-      void loadAgyHookStatus()
-      void loadCursorHookStatus()
-      void loadCodexHookStatus()
+      void loadInstallStatus('agent_halo_mod_status', setModStatus)
+      void loadInstallStatus('agent_halo_agy_hook_status', setAgyHookStatus)
+      void loadInstallStatus('agent_halo_cursor_hook_status', setCursorHookStatus)
+      void loadInstallStatus('agent_halo_codex_hook_status', setCodexHookStatus)
       void loadDisplayState()
       void checkBridge()
     }
@@ -2292,121 +2210,35 @@ const App = () => {
                   <div className="header-right-wing">
                     <div className="header-tabs-rail">
                       <div className="header-tablist" role="tablist" aria-label="Agent Halo sections">
-                        <button
-                          id="main-tab-sessions"
-                          className="header-tab-discrete"
-                          data-active={activeMainTab === 'sessions'}
-                          data-panel-focus-target={activeMainTab === 'sessions' ? 'true' : undefined}
-                          type="button"
-                          role="tab"
-                          aria-label="Sessions"
-                          aria-selected={activeMainTab === 'sessions'}
-                          aria-controls="main-panel-sessions"
-                          tabIndex={activeMainTab === 'sessions' ? 0 : -1}
-                          onKeyDown={(event) => handleMainTabKeyDown(event, 'sessions')}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            activateMainTab('sessions')
-                          }}
-                          data-tauri-drag-region="false"
-                          title="Sessions"
-                        >
-                          <List size={13} strokeWidth={2.3} />
-                          <span className="tab-label">Sessions</span>
-                          <span className="tab-active-indicator" data-tab="sessions" aria-hidden="true" />
-                        </button>
-                        <button
-                          id="main-tab-pomodoro"
-                          className="header-tab-discrete"
-                          data-active={activeMainTab === 'pomodoro'}
-                          data-panel-focus-target={activeMainTab === 'pomodoro' ? 'true' : undefined}
-                          type="button"
-                          role="tab"
-                          aria-label="Focus"
-                          aria-selected={activeMainTab === 'pomodoro'}
-                          aria-controls="main-panel-pomodoro"
-                          tabIndex={activeMainTab === 'pomodoro' ? 0 : -1}
-                          onKeyDown={(event) => handleMainTabKeyDown(event, 'pomodoro')}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            activateMainTab('pomodoro')
-                          }}
-                          data-tauri-drag-region="false"
-                          title="Focus"
-                        >
-                          <Timer size={13} strokeWidth={2.3} />
-                          <span className="tab-label">Focus</span>
-                          <span className="tab-active-indicator" data-tab="pomodoro" aria-hidden="true" />
-                        </button>
-                        <button
-                          id="main-tab-usage"
-                          className="header-tab-discrete"
-                          data-active={activeMainTab === 'usage'}
-                          data-panel-focus-target={activeMainTab === 'usage' ? 'true' : undefined}
-                          type="button"
-                          role="tab"
-                          aria-label="Usage"
-                          aria-selected={activeMainTab === 'usage'}
-                          aria-controls="main-panel-usage"
-                          tabIndex={activeMainTab === 'usage' ? 0 : -1}
-                          onKeyDown={(event) => handleMainTabKeyDown(event, 'usage')}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            activateMainTab('usage')
-                          }}
-                          data-tauri-drag-region="false"
-                          title="Usage"
-                        >
-                          <BarChart3 size={13} strokeWidth={2.3} />
-                          <span className="tab-label">Usage</span>
-                          <span className="tab-active-indicator" data-tab="usage" aria-hidden="true" />
-                        </button>
-                        <button
-                          id="main-tab-runtime"
-                          className="header-tab-discrete"
-                          data-active={activeMainTab === 'runtime'}
-                          data-panel-focus-target={activeMainTab === 'runtime' ? 'true' : undefined}
-                          type="button"
-                          role="tab"
-                          aria-label="Runtime"
-                          aria-selected={activeMainTab === 'runtime'}
-                          aria-controls="main-panel-runtime"
-                          tabIndex={activeMainTab === 'runtime' ? 0 : -1}
-                          onKeyDown={(event) => handleMainTabKeyDown(event, 'runtime')}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            activateMainTab('runtime')
-                          }}
-                          data-tauri-drag-region="false"
-                          title="Runtime"
-                        >
-                          <Activity size={13} strokeWidth={2.3} />
-                          <span className="tab-label">Runtime</span>
-                          <span className="tab-active-indicator" data-tab="runtime" aria-hidden="true" />
-                        </button>
-                        <button
-                          id="main-tab-services"
-                          className="header-tab-discrete"
-                          data-active={activeMainTab === 'services'}
-                          data-panel-focus-target={activeMainTab === 'services' ? 'true' : undefined}
-                          type="button"
-                          role="tab"
-                          aria-label="Services"
-                          aria-selected={activeMainTab === 'services'}
-                          aria-controls="main-panel-services"
-                          tabIndex={activeMainTab === 'services' ? 0 : -1}
-                          onKeyDown={(event) => handleMainTabKeyDown(event, 'services')}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            activateMainTab('services')
-                          }}
-                          data-tauri-drag-region="false"
-                          title="Services"
-                        >
-                          <Server size={13} strokeWidth={2.3} />
-                          <span className="tab-label">Services</span>
-                          <span className="tab-active-indicator" data-tab="services" aria-hidden="true" />
-                        </button>
+                        {MAIN_PANEL_TABS.map(({ id, label, icon: TabIcon }) => {
+                          const active = activeMainTab === id
+                          return (
+                            <button
+                              key={id}
+                              id={`main-tab-${id}`}
+                              className="header-tab-discrete"
+                              data-active={active}
+                              data-panel-focus-target={active ? 'true' : undefined}
+                              type="button"
+                              role="tab"
+                              aria-label={label}
+                              aria-selected={active}
+                              aria-controls={`main-panel-${id}`}
+                              tabIndex={active ? 0 : -1}
+                              onKeyDown={(event) => handleMainTabKeyDown(event, id)}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                activateMainTab(id)
+                              }}
+                              data-tauri-drag-region="false"
+                              title={label}
+                            >
+                              <TabIcon size={13} strokeWidth={2.3} />
+                              <span className="tab-label">{label}</span>
+                              <span className="tab-active-indicator" data-tab={id} aria-hidden="true" />
+                            </button>
+                          )
+                        })}
                       </div>
                     </div>
                     <button
@@ -2483,13 +2315,31 @@ const App = () => {
                       cursorHookStatus={cursorHookStatus}
                       codexHookStatus={codexHookStatus}
                       nativeAction={nativeAction}
+                      settingsExport={settingsExport}
                       onCheckBridge={() => void checkBridge()}
                       onDisplayChange={updateDisplay}
                       onDisplayRefresh={loadDisplayState}
-                      onInstallMod={() => void installMod()}
-                      onInstallAgyHooks={() => void installAgyHooks()}
-                      onInstallCursorHooks={() => void installCursorHooks()}
-                      onInstallCodexHooks={() => void installCodexHooks()}
+                      onInstallMod={() =>
+                        void installIntegration(
+                          'install_agent_halo_mod',
+                          setModStatus,
+                          'Install failed; run pnpm mod:install',
+                          ' · reload Letta Code',
+                        )
+                      }
+                      onInstallAgyHooks={() =>
+                        void installIntegration('install_agent_halo_agy_hooks', setAgyHookStatus, 'AGY hooks install failed')
+                      }
+                      onInstallCursorHooks={() =>
+                        void installIntegration(
+                          'install_agent_halo_cursor_hooks',
+                          setCursorHookStatus,
+                          'Cursor hooks install failed',
+                        )
+                      }
+                      onInstallCodexHooks={() =>
+                        void installIntegration('install_agent_halo_codex_hooks', setCodexHookStatus, 'Codex hooks install failed')
+                      }
                       onHaloBotLoadoutChange={updateHaloBotLoadout}
                       onKeepAwakeChange={updateKeepAwakeMode}
                       onSystemKeepAwakeChange={updateSystemKeepAwakeMode}

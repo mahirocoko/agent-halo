@@ -1,0 +1,31 @@
+[package]
+name = "halo-companion"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+smoke = ["objc2-app-kit/NSRunningApplication"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+halo-focus = { path = "../halo-focus" }
+halo-movement = { path = "../halo-movement" }
+halo-pet = { path = "../halo-pet" }
+halo-store = { path = "../halo-store" }
+libc = "0.2"
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-quartz-core", "NSAccessibility", "NSAccessibilityProtocols", "NSApplication", "NSBezierPath", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSGraphics", "NSPanel", "NSResponder", "NSScreen", "NSText", "NSTextField", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSEnumerator", "NSGeometry", "NSObject", "NSString", "NSValue"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"
+
+[[test]]
+name = "appkit-smoke"
+harness = false
+required-features = ["smoke"]

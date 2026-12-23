@@ -7,6 +7,24 @@ const openFocusTools = async (page: Page) => {
 
 const storageKey = "agent-halo.pomodoro";
 
+const holdNearDeadline = async (page: Page) => {
+  const now = Date.now();
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+  return now + 350;
+};
+
+const completeRestoredRun = async (page: Page, endsAt: number, nativeNotification: boolean) => {
+  await expect.poll(() => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "null"), storageKey)).toMatchObject({
+    schemaVersion: 2,
+    status: "running",
+    endsAt,
+    notificationScheduled: nativeNotification,
+  });
+  // Run the 500 ms Pomodoro tick past the deadline once startup has finished.
+  await page.clock.runFor(500);
+};
+
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     if (window.sessionStorage.getItem("agent-halo.pomodoro-test-ready") === "true") return;
@@ -204,22 +222,25 @@ test("custom cadence prepares Long break after the configured focus count", asyn
 });
 
 test("completed focus shows a quiet collapsed Done state and prepares the break", async ({ page }) => {
-  await page.addInitScript(([key, now]) => {
+  const endsAt = await holdNearDeadline(page);
+  await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 1,
       phase: "focus",
       status: "running",
       completedFocusSessions: 0,
       remainingMs: 25 * 60 * 1_000,
-      endsAt: now + 350,
+      endsAt,
       runId: "near-complete-focus",
       notificationScheduled: false,
       lastCompletion: null,
     }));
-  }, [storageKey, Date.now()] as const);
+  }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
+  await completeRestoredRun(page, endsAt, false);
   await expect.poll(() => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "null")?.phase, storageKey)).toBe("short-break");
+  await page.clock.resume();
   await page.locator(".halo-surface").focus();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Open Agent Halo" })).toBeVisible();
@@ -249,7 +270,7 @@ test("completed focus shows a quiet collapsed Done state and prepares the break"
 });
 
 test("natural Focus completion summons Pet once and cancels the delayed notification fallback", async ({ page }) => {
-  const endsAt = Date.now() + 350;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -281,6 +302,7 @@ test("natural Focus completion summons Pet once and cancels the delayed notifica
   }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __petCompletionCalls: Array<{ command: string }> }).__petCompletionCalls.filter((call) => call.command === "show_completion_pet").length)).toBe(1);
   const calls = await page.evaluate(() => (window as typeof window & { __petCompletionCalls: Array<{ command: string; args?: Record<string, unknown> }> }).__petCompletionCalls);
   const schedule = calls.find((call) => call.command === "schedule_pomodoro_notification");
@@ -298,7 +320,7 @@ test("natural Focus completion summons Pet once and cancels the delayed notifica
 });
 
 test("natural break completion summons Pet once with Start Focus and cancels the delayed notification", async ({ page }) => {
-  const endsAt = Date.now() + 350;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -330,6 +352,7 @@ test("natural break completion summons Pet once with Start Focus and cancels the
   }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __petBreakCalls: Array<{ command: string }> }).__petBreakCalls.filter((call) => call.command === "show_completion_pet").length)).toBe(1);
   const calls = await page.evaluate(() => (window as typeof window & { __petBreakCalls: Array<{ command: string; args?: Record<string, unknown> }> }).__petBreakCalls);
   const schedule = calls.find((call) => call.command === "schedule_pomodoro_notification");
@@ -342,7 +365,7 @@ test("natural break completion summons Pet once with Start Focus and cancels the
 });
 
 test("natural Focus completion preserves a pinned manual companion and keeps the notification fallback", async ({ page }) => {
-  const endsAt = Date.now() + 1_000;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -377,6 +400,7 @@ test("natural Focus completion preserves a pinned manual companion and keeps the
   await openFocusTools(page);
   await page.getByRole("button", { name: "Show Pet" }).click();
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __pinnedManualCalls: Array<{ command: string }> }).__pinnedManualCalls.filter((call) => call.command === "show_completion_pet").length)).toBe(1);
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "null")?.phase, storageKey)).toBe("short-break");
 
   const calls = await page.evaluate(() => (window as typeof window & { __pinnedManualCalls: Array<{ command: string; args?: Record<string, unknown> }> }).__pinnedManualCalls);
@@ -389,7 +413,7 @@ test("natural Focus completion preserves a pinned manual companion and keeps the
 });
 
 test("manual Hide dismissal clears the pin so the next natural Focus completion may summon", async ({ page }) => {
-  const endsAt = Date.now() + 1_000;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -436,13 +460,16 @@ test("manual Hide dismissal clears the pin so the next natural Focus completion 
   });
   expect(manualId).not.toBe("");
   await page.evaluate((summonId) => (window as typeof window & { __queuePetDismissal: (action: Record<string, unknown>) => void }).__queuePetDismissal({ action: "dismiss", summonId, nextPhase: null }), manualId);
+  // Let the native action poll consume Hide before the Pomodoro completion tick.
+  await page.clock.runFor(200);
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __dismissedManualCalls: Array<{ command: string }> }).__dismissedManualCalls.filter((call) => call.command === "show_completion_pet").length)).toBe(2);
   const shows = await page.evaluate(() => (window as typeof window & { __dismissedManualCalls: Array<{ command: string; args?: Record<string, unknown> }> }).__dismissedManualCalls.filter((call) => call.command === "show_completion_pet"));
   expect(shows[1]?.args?.summon).toMatchObject({ purpose: "focus-completion", id: "dismissed-manual-focus" });
 });
 
 test("disabled Completion Pet keeps the exact-deadline notification path and never summons", async ({ page }) => {
-  const endsAt = Date.now() + 350;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem("agent-halo.completion-pet-enabled", "false");
     window.localStorage.setItem(key, JSON.stringify({
@@ -473,6 +500,7 @@ test("disabled Completion Pet keeps the exact-deadline notification path and nev
   }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __petDisabledCalls: Array<{ command: string }> }).__petDisabledCalls.some((call) => call.command === "schedule_pomodoro_notification"))).toBe(true);
   await expect.poll(() => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "null")?.phase, storageKey)).toBe("short-break");
   const calls = await page.evaluate(() => (window as typeof window & { __petDisabledCalls: Array<{ command: string; args?: Record<string, unknown> }> }).__petDisabledCalls);
@@ -681,7 +709,7 @@ test("turning Pet off after the Focus deadline preserves the delayed fallback", 
 });
 
 test("disabling Pet while native show is pending cannot cancel fallback or resurrect the summon", async ({ page }) => {
-  const endsAt = Date.now() + 350;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -720,13 +748,20 @@ test("disabling Pet while native show is pending cannot cancel fallback or resur
   }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
-  await expect.poll(() => page.evaluate(() => (window as typeof window & { __petShowRaceCalls: string[] }).__petShowRaceCalls.includes("show_completion_pet"))).toBe(true);
+  await completeRestoredRun(page, endsAt, true);
+  const readCalls = () => page.evaluate(() => (window as typeof window & { __petShowRaceCalls: string[] }).__petShowRaceCalls);
+  await expect.poll(async () => (await readCalls()).filter((command) => command === "show_completion_pet").length).toBe(1);
+  // Let Setup mount without letting elapsed time expire the pending handoff.
+  await page.clock.setFixedTime(endsAt + 150);
+  await page.clock.resume();
   await page.getByRole("button", { name: "Setup" }).click();
   await page.getByRole("tab", { name: "Pet" }).click();
   await page.getByRole("switch", { name: "Disable completion pet" }).click();
+  expect((await readCalls()).filter((command) => command === "show_completion_pet")).toHaveLength(1);
   await page.evaluate(() => (window as typeof window & { __resolvePetShow: () => void }).__resolvePetShow());
-  await page.waitForTimeout(250);
-  const calls = await page.evaluate(() => (window as typeof window & { __petShowRaceCalls: string[] }).__petShowRaceCalls);
+  await expect.poll(() => page.evaluate((key) => JSON.parse(window.localStorage.getItem(key) ?? "null")?.lastCompletion?.notificationScheduled, storageKey)).toBe(true);
+  const calls = await readCalls();
+  expect(calls.filter((command) => command === "show_completion_pet")).toHaveLength(1);
   expect(calls.filter((command) => command === "cancel_pomodoro_notification")).toHaveLength(1);
   expect(calls.filter((command) => command === "schedule_pomodoro_notification")).toHaveLength(2);
   expect(calls.filter((command) => command === "hide_completion_pet")).toHaveLength(1);
@@ -787,7 +822,7 @@ test("Pet handoff that resolves after its safety window hides without cancelling
 });
 
 test("notification cancellation failure rolls Pet back and preserves fallback state", async ({ page }) => {
-  const endsAt = Date.now() + 350;
+  const endsAt = await holdNearDeadline(page);
   await page.addInitScript(([key, endsAt]) => {
     window.localStorage.setItem(key, JSON.stringify({
       schemaVersion: 2,
@@ -819,6 +854,7 @@ test("notification cancellation failure rolls Pet back and preserves fallback st
   }, [storageKey, endsAt] as const);
 
   await page.goto("/?demo=1&demoScenario=idle");
+  await completeRestoredRun(page, endsAt, true);
   await expect.poll(() => page.evaluate(() => (window as typeof window & { __petCancelFailureCalls: string[] }).__petCancelFailureCalls.includes("cancel_pomodoro_notification"))).toBe(true);
   const calls = await page.evaluate(() => (window as typeof window & { __petCancelFailureCalls: string[] }).__petCancelFailureCalls);
   expect(calls).not.toContain("show_completion_pet");
