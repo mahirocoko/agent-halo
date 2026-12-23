@@ -1,7 +1,10 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -37,6 +40,91 @@ use crate::system_product::{
 };
 
 const DEFAULT_BRIDGE_PORT: u16 = halo_core::bridge::DEFAULT_PORT;
+
+static NEXT_WAKE_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static WAKE_TARGETS: RefCell<HashMap<u64, Weak<Product>>> = RefCell::new(HashMap::new());
+}
+
+#[repr(C)]
+struct DispatchQueue {
+    _opaque: [u8; 0],
+}
+
+unsafe extern "C" {
+    static _dispatch_main_q: DispatchQueue;
+    fn dispatch_async_f(
+        queue: *const DispatchQueue,
+        context: *mut c_void,
+        work: extern "C" fn(*mut c_void),
+    );
+}
+
+struct WakeContext {
+    token: u64,
+    pending: Arc<AtomicBool>,
+}
+
+extern "C" fn drain_runtime_on_main(context: *mut c_void) {
+    if context.is_null() {
+        return;
+    }
+    // SAFETY: `context` was created by `Box::into_raw` in `make_runtime_wake`
+    // and is reclaimed exactly once on the main queue.
+    let wake = unsafe { Box::from_raw(context.cast::<WakeContext>()) };
+    // Pair an AcqRel RMW clear with the worker's AcqRel RMW set so any
+    // snapshot stored before a suppressed wake is visible to `drain()`.
+    wake.pending.swap(false, Ordering::AcqRel);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let product = WAKE_TARGETS
+            .try_with(|targets| {
+                let mut map = targets.borrow_mut();
+                match map.get(&wake.token).and_then(Weak::upgrade) {
+                    Some(product) => Some(product),
+                    None => {
+                        map.remove(&wake.token);
+                        None
+                    }
+                }
+            })
+            .ok()
+            .flatten();
+        if let Some(product) = product {
+            product.tick_status();
+        }
+    }));
+}
+
+fn coalesce_wake(pending: &AtomicBool, dispatch: impl FnOnce()) -> bool {
+    if !pending.swap(true, Ordering::AcqRel) {
+        dispatch();
+        true
+    } else {
+        false
+    }
+}
+
+fn make_runtime_wake(token: u64) -> impl Fn() + Send + Sync + 'static {
+    let pending = Arc::new(AtomicBool::new(false));
+    move || {
+        coalesce_wake(&pending, || {
+            let context = Box::into_raw(Box::new(WakeContext {
+                token,
+                pending: Arc::clone(&pending),
+            }));
+            // SAFETY: `_dispatch_main_q` is libSystem's static main GCD queue
+            // and `drain_runtime_on_main` reclaims `context` exactly once.
+            unsafe {
+                dispatch_async_f(
+                    &raw const _dispatch_main_q,
+                    context.cast(),
+                    drain_runtime_on_main,
+                );
+            }
+        });
+    }
+}
 
 enum Event {
     Sessions(SessionAction),
@@ -142,6 +230,8 @@ pub(crate) struct Product {
     display: RefCell<Option<(halo_platform::Display, bool)>>,
     status_timer: RefCell<Option<Retained<NSTimer>>>,
     motion_timer: RefCell<Option<Retained<NSTimer>>>,
+    wake_token: u64,
+    ticking: Cell<bool>,
     closing: Cell<bool>,
     config: LocalConfig,
 }
@@ -223,8 +313,10 @@ impl Product {
                 .ok()
                 .and_then(|_| PowerController::new(&path, |_| {}).ok())
         };
+        let wake_token = NEXT_WAKE_TOKEN.fetch_add(1, Ordering::Relaxed);
         let runtime =
-            RuntimeController::start(config.runtime()).map_err(|error| error.to_string())?;
+            RuntimeController::start_with_wake(config.runtime(), make_runtime_wake(wake_token))
+                .map_err(|error| error.to_string())?;
         let preferences = match PreferencesWriter::new(config.directory.clone()) {
             Ok(preferences) => preferences,
             Err(error) => {
@@ -273,8 +365,15 @@ impl Product {
             display: RefCell::default(),
             status_timer: RefCell::default(),
             motion_timer: RefCell::default(),
+            wake_token,
+            ticking: Cell::new(false),
             closing: Cell::new(false),
             config,
+        });
+        WAKE_TARGETS.with(|targets| {
+            targets
+                .borrow_mut()
+                .insert(wake_token, Rc::downgrade(&product));
         });
         shell.on_pet(Rc::new(callback(send, Event::Pet)));
         product.mount(shell);
@@ -431,9 +530,16 @@ impl Product {
     }
 
     fn tick_status(self: &Rc<Self>) {
-        if self.closing.get() {
+        if self.closing.get() || self.ticking.replace(true) {
             return;
         }
+        struct TickGuard<'a>(&'a Cell<bool>);
+        impl Drop for TickGuard<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _guard = TickGuard(&self.ticking);
         for event in self.events.try_iter().take(32) {
             match event {
                 Event::Sessions(action) => self.session_action(action),
@@ -1325,6 +1431,9 @@ impl Product {
         if self.closing.replace(true) {
             return;
         }
+        let _ = WAKE_TARGETS.try_with(|targets| {
+            targets.borrow_mut().remove(&self.wake_token);
+        });
         if let Some(timer) = self.motion_timer.take() {
             timer.invalidate();
         }
@@ -1649,6 +1758,14 @@ fn attention_label(snapshot: &RuntimeSnapshot) -> &'static str {
     }
 }
 
+impl Drop for Product {
+    fn drop(&mut self) {
+        let _ = WAKE_TARGETS.try_with(|targets| {
+            targets.borrow_mut().remove(&self.wake_token);
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1690,5 +1807,39 @@ mod tests {
             apply_setup: || assert_eq!(restored_timer.get(), "restored"),
         }
         .run();
+    }
+
+    #[test]
+    fn runtime_wake_coalesces_until_cleared() {
+        let pending = AtomicBool::new(false);
+        let mut dispatches = 0usize;
+        assert!(coalesce_wake(&pending, || dispatches += 1));
+        assert!(!coalesce_wake(&pending, || dispatches += 1));
+        assert_eq!(dispatches, 1);
+
+        pending.swap(false, Ordering::AcqRel);
+        assert!(coalesce_wake(&pending, || dispatches += 1));
+        assert_eq!(dispatches, 2);
+    }
+
+    #[test]
+    fn drain_runtime_on_main_handles_null_and_cleans_stale_token() {
+        // Null pointer is a safe no-op.
+        drain_runtime_on_main(std::ptr::null_mut());
+
+        // Stale weak target is pruned and `pending` is cleared via AcqRel swap.
+        let token = NEXT_WAKE_TOKEN.fetch_add(1, Ordering::Relaxed);
+        WAKE_TARGETS.with(|targets| {
+            targets.borrow_mut().insert(token, Weak::new());
+        });
+        let pending = Arc::new(AtomicBool::new(true));
+        let ctx = Box::into_raw(Box::new(WakeContext {
+            token,
+            pending: Arc::clone(&pending),
+        }));
+        drain_runtime_on_main(ctx.cast());
+        assert!(!pending.load(Ordering::Acquire));
+        let still_present = WAKE_TARGETS.with(|targets| targets.borrow().contains_key(&token));
+        assert!(!still_present);
     }
 }

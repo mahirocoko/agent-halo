@@ -196,6 +196,7 @@ pub enum SubmitError {
 }
 
 type Latest = Arc<Mutex<Option<Arc<RuntimeSnapshot>>>>;
+pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 
 enum Command {
     Select(Option<String>),
@@ -218,6 +219,20 @@ impl RuntimeController {
     /// Starts the worker and returns immediately. Configuration and startup
     /// failures are surfaced in the projection's issues.
     pub fn start(config: RuntimeConfig) -> io::Result<Self> {
+        Self::start_inner(config, None)
+    }
+
+    /// Starts the worker with a nonblocking wakeup callback invoked whenever a
+    /// new snapshot is published, allowing UI run loops to drain immediately
+    /// without waiting for `DRAIN_INTERVAL`.
+    pub fn start_with_wake(
+        config: RuntimeConfig,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<Self> {
+        Self::start_inner(config, Some(Arc::new(wake)))
+    }
+
+    fn start_inner(config: RuntimeConfig, wake: Option<Wake>) -> io::Result<Self> {
         if !config.bridge_executable.is_absolute()
             || match &config.source {
                 ConfigSource::Production { settings_directory } => {
@@ -240,7 +255,7 @@ impl RuntimeController {
             let latest = Arc::clone(&latest);
             thread::Builder::new()
                 .name("halo-runtime".into())
-                .spawn(move || worker::run(config, requests, latest, stopped))?
+                .spawn(move || worker::run(config, requests, latest, wake, stopped))?
         };
         Ok(Self {
             commands,

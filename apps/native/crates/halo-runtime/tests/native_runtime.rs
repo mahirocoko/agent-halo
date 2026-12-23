@@ -1162,3 +1162,57 @@ fn legacy_bridge_ready_protects_its_host_without_blocking_sessions_or_takeover()
         "shipped Letta marker stayed deny-only across takeover, fresh scoped Codex ownership recovered, and malformed scope closed trust"
     );
 }
+
+#[test]
+#[ignore = "starts local halo-bridge and checks live wake delivery"]
+fn start_with_wake_notifies_promptly_on_live_event() {
+    let (fixture, occupied) = Fixture::new();
+    drop(occupied);
+    let (wake_tx, wake_rx) = std::sync::mpsc::sync_channel::<()>(32);
+    let runtime = RuntimeController::start_with_wake(fixture.config(), move || {
+        let _ = wake_tx.try_send(());
+    })
+    .unwrap();
+
+    wait_for(&runtime, connected);
+    while wake_rx.try_recv().is_ok() {}
+
+    let sent_at = Instant::now();
+    fixture.trusted_ingest(json!({
+        "version": 2,
+        "id": "wake-live-event-1",
+        "timestamp": Utc::now().to_rfc3339(),
+        "conversationId": "wake-session",
+        "cwd": fixture.root().to_string_lossy(),
+        "type": "turn_start",
+        "data": { "inputCount": 1 },
+    }));
+
+    let mut matched = None;
+    let deadline = sent_at + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            wake_rx.recv_timeout(remaining).is_ok(),
+            "wake callback did not fire after live event"
+        );
+        if let Some(snapshot) = runtime.drain()
+            && snapshot
+                .recent
+                .iter()
+                .any(|event| event.id == "wake-live-event-1")
+        {
+            matched = Some((snapshot, sent_at.elapsed()));
+            break;
+        }
+    }
+    let (snapshot, elapsed) = matched.expect("woken snapshot did not include live event");
+    assert!(row(&snapshot, "wake-session", SessionStatus::Working));
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "live wake delivery unexpectedly slow: {elapsed:?}"
+    );
+
+    runtime.shutdown_and_wait().unwrap();
+    fixture.assert_port_released();
+}

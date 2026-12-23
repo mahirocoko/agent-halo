@@ -29,7 +29,8 @@ use tokio::{
 
 use crate::{
     BridgeConnection, Command, ConfigSource, HistoryResult, HistoryTarget, Latest, MAX_SESSIONS,
-    RuntimeConfig, RuntimeIssues, RuntimeSnapshot, SettingsReloadResult, epoch_ms, fixture_path,
+    RuntimeConfig, RuntimeIssues, RuntimeSnapshot, SettingsReloadResult, Wake, epoch_ms,
+    fixture_path,
     model::{Cutoffs, Model, sanitize, suppressed},
     persistence::{HistoryFile, Settings, deletions, dismissals, ended_identities},
 };
@@ -111,6 +112,7 @@ pub fn run(
     config: RuntimeConfig,
     commands: mpsc::Receiver<Command>,
     latest: Latest,
+    wake: Option<Wake>,
     stopped: oneshot::Receiver<()>,
 ) {
     let resolved = ResolvedConfig::resolve(config);
@@ -119,7 +121,7 @@ pub fn run(
         .build();
     match (resolved, runtime) {
         (Ok(config), Ok(runtime)) => {
-            runtime.block_on(run_loop(config, commands, latest, stopped));
+            runtime.block_on(run_loop(config, commands, latest, wake, stopped));
             runtime.shutdown_timeout(Duration::from_millis(500));
         }
         _ => {
@@ -134,6 +136,9 @@ pub fn run(
             let _ = latest
                 .lock()
                 .map(|mut slot| *slot = Some(Arc::new(model.project(epoch_ms(), None, issues))));
+            if let Some(wake) = wake.as_deref() {
+                wake();
+            }
         }
     }
 }
@@ -528,6 +533,7 @@ async fn run_loop(
     config: ResolvedConfig,
     mut commands: mpsc::Receiver<Command>,
     latest: Latest,
+    wake: Option<Wake>,
     mut stopped: oneshot::Receiver<()>,
 ) {
     let mut state = State::load(&config);
@@ -552,8 +558,12 @@ async fn run_loop(
                 Some(Command::ReloadSettings(reply)) => {
                     let result = state.reload_settings(&config.settings_directory);
                     previous = None;
-                    publish(&state, config.home.as_deref(), &latest, &mut previous);
+                    let published =
+                        publish(&state, config.home.as_deref(), &latest, None, &mut previous);
                     let _ = reply.try_send(result);
+                    if published && let Some(wake) = wake.as_deref() {
+                        wake();
+                    }
                 }
                 Some(Command::History { delete, targets, reply }) => {
                     let result = state.history_action(&targets, delete);
@@ -620,7 +630,13 @@ async fn run_loop(
             _ = save_tick.tick() => state.flush(),
         }
 
-        publish(&state, config.home.as_deref(), &latest, &mut previous);
+        publish(
+            &state,
+            config.home.as_deref(),
+            &latest,
+            wake.as_deref(),
+            &mut previous,
+        );
     }
 
     bridge_reader.abort();
@@ -631,7 +647,13 @@ async fn run_loop(
     stop_supervisor(supervisor).await;
     state.flush();
     state.update(BridgeUpdate::Connection(BridgeConnection::Disconnected));
-    publish(&state, config.home.as_deref(), &latest, &mut previous);
+    publish(
+        &state,
+        config.home.as_deref(),
+        &latest,
+        wake.as_deref(),
+        &mut previous,
+    );
 }
 
 async fn recovery_snapshot(port: u16) -> Option<BridgeSnapshot> {
@@ -651,8 +673,9 @@ fn publish(
     state: &State,
     home: Option<&str>,
     latest: &Latest,
+    wake: Option<&(dyn Fn() + Send + Sync)>,
     previous: &mut Option<(Arc<RuntimeSnapshot>, Instant)>,
-) {
+) -> bool {
     let snapshot = state.project(epoch_ms(), home);
     let now = Instant::now();
     let current = previous.as_ref().is_some_and(|(published, at)| {
@@ -668,6 +691,12 @@ fn publish(
             *slot = Some(Arc::clone(&snapshot));
         }
         *previous = Some((snapshot, now));
+        if let Some(wake) = wake {
+            wake();
+        }
+        true
+    } else {
+        false
     }
 }
 
@@ -1089,5 +1118,47 @@ mod tests {
         assert!(!state.ended_dirty);
         submit(&mut state, RuntimeUsageStatus::Missing, started_at);
         assert!(state.model.store.liveness().is_ended(&target.identity));
+    }
+
+    #[test]
+    fn publish_invokes_wake_only_when_snapshot_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut state = State {
+            model: Model::default(),
+            issues: RuntimeIssues::default(),
+            settings: None,
+            settings_revision: None,
+            settings_refreshed_at: Instant::now(),
+            settings_reload_failed: false,
+            history: None,
+            history_dirty: false,
+            deferred_history: Vec::new(),
+            reversible_deletions: Cutoffs::new(),
+            ended_dirty: false,
+            replay_cutoffs: Cutoffs::new(),
+        };
+        let latest = Latest::default();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake_counter = Arc::clone(&wakes);
+        let wake = move || {
+            wake_counter.fetch_add(1, Ordering::Relaxed);
+        };
+        let mut previous = None;
+
+        publish(&state, None, &latest, Some(&wake), &mut previous);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert!(latest.lock().unwrap().take().is_some());
+
+        // Unchanged projection must not wake the UI run loop.
+        publish(&state, None, &latest, Some(&wake), &mut previous);
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert!(latest.lock().unwrap().take().is_none());
+
+        // Connection change publishes a fresh snapshot and wakes once.
+        state.model.connection = BridgeConnection::Connected;
+        publish(&state, None, &latest, Some(&wake), &mut previous);
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        assert!(latest.lock().unwrap().take().is_some());
     }
 }
