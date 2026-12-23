@@ -184,8 +184,8 @@ impl Probe {
                         .is_some_and(|label| label.to_string().contains("session details"))
                 })
                 .ok_or("fixture session row missing from mounted Sessions view")?;
-                click(&button);
                 capture(shell.view.view(), captures, "02-sessions")?;
+                click(&button);
             }
             3 if settled() => {
                 if !product

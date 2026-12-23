@@ -16,8 +16,7 @@ use crate::model::{
     UsageSettings, widths,
 };
 use crate::native::{
-    Canvas, Column, DividerRange, GAP, INK, MUTED, button, card, divider, paint, rect, scroller,
-    text,
+    Canvas, Column, DividerRange, GAP, INK, MUTED, button, card, divider, paint, rect, text,
 };
 
 const TONES: [u32; 4] = [0x7fba8f, 0xb59ae0, 0xd6a37a, 0xf0d49a];
@@ -261,17 +260,27 @@ fn provider_card(
     let card = &state.usage[slot];
     content.title(NAMES[slot], 13.0);
     let links = LINKS[slot];
-    for (index, &(label, url)) in links.iter().enumerate() {
-        content.buttons(
-            links.len(),
-            index,
+    let max_link_width = (content.width - 5.0) / links.len().max(1) as f64;
+    let mut x = 0.0;
+    for &(label, url) in links {
+        let width = match label {
+            "Dashboard" => 65.0_f64,
+            "Console" => 56.0,
+            _ => 49.0,
+        }
+        .min(max_link_width);
+        let link = button(
+            &content.view,
+            rect(x, content.y, width, 23.0),
             label,
             true,
             inner.action(Inner::open_link, (Panel::Usage, url.to_owned())),
         );
+        link.card_link();
+        x += width + 5.0;
     }
     if !links.is_empty() {
-        content.gap(25.0);
+        content.gap(28.0);
     }
     if let Some(snapshot) = &card.snapshot {
         if let Some(plan) = &snapshot.plan {
@@ -736,27 +745,30 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
     refresh.setAccessibilityIdentifier(Some(objc2_foundation::ns_string!("Refresh usage")));
 
     let clock = Clock::new(state.preferences.usage.time);
-    if stack && visible.len() > 1 {
-        let tray = scroller(
-            root,
-            rect(0.0, top, bounds.width, bounds.height - top),
-            false,
-        );
+    if stack {
+        let tray =
+            crate::native::usage_tray(root, rect(0.0, top, bounds.width, bounds.height - top));
+        let width = bounds.width;
         let doc = Canvas::plain(root.mtm(), objc2_foundation::NSRect::ZERO);
+        let min_height = if visible.len() == 1 {
+            (bounds.height - top).max(154.0)
+        } else {
+            154.0
+        };
         let mut y = 0.0;
         for slot in visible {
-            let content = provider_card(inner, state, root.mtm(), slot, bounds.width, &clock);
-            let height = (content.y + 25.0).max(154.0);
-            card(
+            let content = provider_card(inner, state, root.mtm(), slot, width, &clock);
+            let height = (content.y + 25.0).max(min_height);
+            crate::native::stack_card(
                 &doc,
-                rect(0.0, y, bounds.width, height),
+                rect(0.0, y, width, height),
                 TONES[slot],
                 None,
                 content,
             );
             y += height + GAP;
         }
-        doc.setFrame(rect(0.0, 0.0, bounds.width, y - GAP));
+        doc.setFrame(rect(0.0, 0.0, width, y - GAP));
         tray.setDocumentView(Some(&doc));
         inner.remember_scroll(Panel::Usage, "stack", tray);
         return;

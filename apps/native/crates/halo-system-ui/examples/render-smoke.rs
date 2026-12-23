@@ -19,11 +19,11 @@ mod smoke {
     use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
     use objc2_app_kit::{
         NSAccessibility, NSApplication, NSBackingStoreType, NSBitmapImageFileType, NSButton,
-        NSControlStateValueOff, NSEvent, NSEventModifierFlags, NSEventType, NSScrollView,
-        NSTextField, NSView, NSWindow, NSWindowStyleMask,
+        NSControlStateValueOff, NSEvent, NSEventModifierFlags, NSEventType, NSResponder,
+        NSScrollView, NSScrollerPart, NSTextField, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{
-        NSDate, NSDictionary, NSISO8601DateFormatter, NSPoint, NSRect, NSRunLoop, NSSize,
+        NSDate, NSDictionary, NSISO8601DateFormatter, NSPoint, NSRect, NSRunLoop, NSSize, NSString,
     };
 
     const WEB_PID: i32 = 90101;
@@ -46,6 +46,7 @@ mod smoke {
         degraded: AtomicBool,
         http: Mutex<HttpFixture>,
         inventory_failed: AtomicBool,
+        slow_inventory: AtomicBool,
         killed: AtomicBool,
     }
 
@@ -92,6 +93,10 @@ mod smoke {
 
         fn services(&self, owners: Vec<LocalServiceOwnerTarget>) -> LocalServicesSnapshot {
             off_main();
+            if self.slow_inventory.swap(false, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(750));
+            }
+
             if self.inventory_failed.load(Ordering::SeqCst) {
                 return LocalServicesSnapshot {
                     sampled_at_ms: now_ms(),
@@ -426,6 +431,70 @@ mod smoke {
         scroll.reflectScrolledClipView(&clip);
     }
 
+    fn scroll_key(window: &NSWindow, code: u16, character: u32) {
+        let characters = NSString::from_str(&char::from_u32(character).unwrap().to_string());
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, NSEventModifierFlags::empty(), 0.0,
+            window.windowNumber(), None, &characters, &characters, false, code,
+        ).expect("synthetic AppKit scroll key");
+        window.sendEvent(&event);
+    }
+
+    fn check_usage_scroll_keys(window: &NSWindow, system: &SystemPanels, tray: &NSScrollView) {
+        let visible = || tray.documentVisibleRect();
+        let height = visible().size.height;
+        let bottom = tray
+            .documentView()
+            .expect("Usage document")
+            .bounds()
+            .size
+            .height
+            - height;
+        assert!(
+            bottom > height,
+            "The fixture needs more than one page of overflow"
+        );
+
+        assert!(system.focus_active_panel(false));
+        for _ in 0..32 {
+            if !system.advance_panel_focus(false) {
+                break;
+            }
+        }
+        let last = window.firstResponder().expect("last tabbed action");
+        let before = visible().origin.y;
+        assert!(
+            before > 0.0 && before < bottom,
+            "Tab offset {before}, bottom {bottom}"
+        );
+
+        let assert_key = |code, character, offset: f64, first: &NSResponder| {
+            scroll_key(window, code, character);
+            let actual = visible().origin.y;
+            assert!(
+                (actual - offset).abs() < 0.01,
+                "Key {code} reached {actual}, expected {offset}"
+            );
+            assert_eq!(window.firstResponder().as_deref(), Some(first));
+        };
+        assert_key(121, 0xf72d, (before + height).min(bottom), &last); // Page Down
+        assert_key(119, 0xf72b, bottom, &last); // End
+        assert_key(126, 0xf700, bottom - 40.0, &last); // Up
+        assert_key(125, 0xf701, bottom, &last); // Down
+        assert_key(116, 0xf72c, (bottom - height).max(0.0), &last); // Page Up
+        assert_key(115, 0xf729, 0.0, &last); // Home
+        assert_key(125, 0xf701, 40.0, &last); // Down from top
+
+        assert!(system.focus_active_panel(false));
+        let toolbar = window.firstResponder().expect("first toolbar action");
+        assert_ne!(toolbar, last);
+        assert_key(119, 0xf72b, bottom, &toolbar);
+        assert_key(115, 0xf729, 0.0, &toolbar);
+        println!(
+            "Usage keyboard scrolls from Tab offset {before:.0} to bottom {bottom:.0} and back to 0 with focus preserved"
+        );
+    }
+
     fn check_compact(root: &NSView, expected_overview: &str, expected_detail: &str) {
         let scrolls: Vec<_> = descendants(root)
             .into_iter()
@@ -451,6 +520,8 @@ mod smoke {
         assert!(tray.hasVerticalScroller() && !tray.hasHorizontalScroller());
         scroll_to(tray, 200.0);
         assert_eq!(tray.documentVisibleRect().origin, NSPoint::new(0.0, 200.0));
+        scroll_to(tray, 0.0);
+        assert_eq!(tray.documentVisibleRect().origin, NSPoint::ZERO);
     }
 
     fn pump() {
@@ -586,15 +657,25 @@ mod smoke {
         mount(&window, &system, Panel::Runtime, 590.0, 372.0);
         check_compact(runtime, "Runtime", "Process pressure");
         capture(runtime, &output, "runtime-compact");
-        mount(&window, &system, Panel::Services, 590.0, 372.0);
-        check_compact(services, "Services", "Listening services");
-        capture(services, &output, "services-compact");
-        mount(&window, &system, Panel::Services, 660.0, 372.0);
-        wait_for("HTTP evidence and separate groups", || {
+        let services_ready = || {
             label(services, "Detected web frontends")
                 && label(services, "Agent services")
                 && label(services, "Other listeners")
                 && button(services, "Refresh Services").is_some_and(|button| button.isEnabled())
+        };
+        mount(&window, &system, Panel::Services, 590.0, 372.0);
+        wait_for("compact Services groups", services_ready);
+        check_compact(services, "Services", "Listening services");
+        capture(services, &output, "services-compact");
+        mount(&window, &system, Panel::Services, 660.0, 372.0);
+        wait_for("wide Services groups", services_ready);
+        capture(services, &output, "services-wide");
+        fixtures.slow_inventory.store(true, Ordering::SeqCst);
+        click(services, "Refresh Services");
+        assert!(label(services, "Refreshing…"));
+        capture(services, &output, "services-refreshing");
+        wait_for("refresh returns the eligible listener", || {
+            button(services, "Refresh Services").is_some_and(|button| button.isEnabled())
         });
         let open_label = format!("Open Fixture web on port {FIXTURE_PORT}");
         for scenario in [HttpFixture::Failed, HttpFixture::Omitted] {
@@ -862,7 +943,60 @@ mod smoke {
                 .accessibilityIdentifier()
                 .is_some_and(|id| id.to_string().starts_with("Resize "))
         }));
+        let scrolls: Vec<_> = descendants(usage)
+            .into_iter()
+            .filter_map(|view| view.downcast::<NSScrollView>().ok())
+            .collect();
+        assert_eq!(scrolls.len(), 1, "Narrow Usage owns one tray scroller");
+        let tray = &scrolls[0];
+        assert!(tray.hasVerticalScroller() && !tray.hasHorizontalScroller());
+        assert!(!tray.autohidesScrollers());
+        assert_eq!(tray.documentVisibleRect().origin, NSPoint::ZERO);
+        let doc = tray.documentView().expect("usage tray document");
+        assert!(
+            doc.frame().size.width == usage.bounds().size.width
+                && doc.frame().size.width == tray.contentSize().width,
+            "usage document width {} exceeds viewport {}",
+            doc.frame().size.width,
+            tray.contentSize().width,
+        );
+        scroll_to(tray, 200.0);
+        assert_eq!(tray.documentVisibleRect().origin, NSPoint::new(0.0, 200.0));
+        scroll_to(tray, 0.0);
+        let rail = tray.verticalScroller().expect("native tray rail");
+        let role = rail.accessibilityRole().expect("native scroll role");
+        // SAFETY: AppKit exports an immutable process-lifetime accessibility role.
+        assert_eq!(&*role, unsafe {
+            objc2_app_kit::NSAccessibilityScrollBarRole
+        });
+        assert!(rail.frame().origin.x < doc.frame().size.width);
+        let top_knob = rail.rectForPart(NSScrollerPart::Knob);
+        assert!(top_knob.size.height > 0.0);
+        scroll_to(tray, 200.0);
+        assert_ne!(rail.rectForPart(NSScrollerPart::Knob), top_knob);
+        scroll_to(tray, 0.0);
+        check_usage_scroll_keys(&window, &system, tray);
         capture(usage, &output, "usage-narrow");
+
+        let mut single_provider = settings.clone();
+        single_provider.usage_visible = [true, false, false, false];
+        system.apply_preferences(single_provider);
+        mount(&window, &system, Panel::Usage, 385.0, 225.0);
+        let single_tray = descendants(usage)
+            .into_iter()
+            .find_map(|view| view.downcast::<NSScrollView>().ok())
+            .expect("single-provider tray");
+        assert!(system.focus_active_panel(false));
+        let focus = window.firstResponder();
+        scroll_key(&window, 119, 0xf72b);
+        let bottom = single_tray.documentView().unwrap().bounds().size.height
+            - single_tray.documentVisibleRect().size.height;
+        assert!(bottom > 0.0);
+        assert_eq!(single_tray.documentVisibleRect().origin.y, bottom);
+        scroll_key(&window, 115, 0xf729);
+        assert_eq!(single_tray.documentVisibleRect().origin.y, 0.0);
+        assert_eq!(window.firstResponder(), focus);
+        system.apply_preferences(settings.clone());
 
         system.set_active(None);
         let cached = events

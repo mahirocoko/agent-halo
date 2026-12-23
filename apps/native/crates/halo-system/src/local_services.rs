@@ -490,7 +490,7 @@ mod macos {
         options
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        let file = match options.open(&path) {
+        let file = match options.open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
@@ -1341,12 +1341,8 @@ mod macos {
         path: &str,
         deadline: Instant,
     ) -> Option<Vec<u8>> {
-        let Some(address) = probe_address(listener) else {
-            return None;
-        };
-        let Some(timeout) = remaining(deadline, HTTP_PROBE_TIMEOUT) else {
-            return None;
-        };
+        let address = probe_address(listener)?;
+        let timeout = remaining(deadline, HTTP_PROBE_TIMEOUT)?;
         let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) else {
             return None;
         };
@@ -2602,7 +2598,7 @@ mod macos {
 pub fn local_service_http_evidence() -> LocalServiceHttpSnapshot {
     #[cfg(target_os = "macos")]
     {
-        return macos::sample_http();
+        macos::sample_http()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2618,7 +2614,7 @@ pub fn local_services(
 ) -> LocalServicesSnapshot {
     #[cfg(target_os = "macos")]
     {
-        return macos::sample(owner_targets.unwrap_or_default(), state);
+        macos::sample(owner_targets.unwrap_or_default(), state)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2646,7 +2642,7 @@ pub fn control_local_service_with_dispatch_guard<G>(
 ) -> LocalServiceControlResult {
     #[cfg(target_os = "macos")]
     {
-        return macos::control(request, state, acquire_dispatch_guard);
+        macos::control(request, state, acquire_dispatch_guard)
     }
     #[cfg(not(target_os = "macos"))]
     {

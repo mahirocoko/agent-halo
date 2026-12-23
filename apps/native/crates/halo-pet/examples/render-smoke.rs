@@ -180,7 +180,7 @@ fn main() {
     assert_eq!(picker.surface, Surface::ExercisePicker);
     view.present(Some(&picker));
     let Some(MovementChange::Start(attempt)) =
-        companion.dispatch(click("10 Overhead\nReaches")).unwrap()
+        companion.dispatch(click("10× Reach\nOverhead")).unwrap()
     else {
         panic!("exact exercise must produce a capture handoff");
     };

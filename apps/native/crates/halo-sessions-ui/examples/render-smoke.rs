@@ -9,12 +9,13 @@ mod smoke {
     use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained};
     use objc2_app_kit::{
         NSAccessibility, NSApplication, NSBackingStoreType, NSBitmapImageFileType, NSControl,
-        NSScrollView, NSTextField, NSView, NSWindow, NSWindowStyleMask,
+        NSFont, NSScrollView, NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_797_002_720_000;
+    const FIXTURE_PET: &str = "◆";
 
     fn event(
         id: &str,
@@ -123,6 +124,186 @@ mod smoke {
             .into_iter()
             .filter_map(|child| child.downcast::<NSScrollView>().ok())
             .collect()
+    }
+
+    fn labels(view: &NSView) -> Vec<Retained<NSTextField>> {
+        view.subviews()
+            .iter()
+            .filter_map(|child| child.downcast::<NSTextField>().ok())
+            .collect()
+    }
+
+    fn assert_row(view: &SessionsView, id: &str, values: [&str; 4], has_pet: bool) -> f64 {
+        let control = control(view, id).unwrap_or_else(|| panic!("missing row {id}"));
+        let row = control.frame();
+        // SAFETY: The mounted control and its siblings belong to this AppKit main thread.
+        let doc = unsafe { control.superview() }.unwrap();
+        let fields: Vec<_> = labels(&doc)
+            .into_iter()
+            .filter(|field| {
+                let frame = field.frame();
+                frame.min().y >= row.min().y
+                    && frame.max().y <= row.max().y
+                    && frame.min().x >= row.min().x
+                    && frame.max().x <= row.max().x
+            })
+            .collect();
+        let field = |needle: &str| {
+            fields
+                .iter()
+                .find(|field| field.stringValue().to_string() == needle)
+                .unwrap_or_else(|| panic!("missing {needle:?} in row {id}"))
+        };
+        let [title, activity, workspace, status] = values.map(field);
+        let meta = fields
+            .iter()
+            .find(|field| field.stringValue().to_string().starts_with("sol  ·"))
+            .expect("row metadata");
+        let ordered = [title, activity, workspace, meta];
+        for pair in ordered.windows(2) {
+            let (above, below) = (pair[0].frame(), pair[1].frame());
+            assert!(
+                above.max().y < below.min().y,
+                "{id} has overlapping text: {above:?} then {below:?}"
+            );
+        }
+
+        let badge = status.frame();
+        let natural = status.cell().unwrap().cellSize();
+        assert!(
+            badge.size.width >= natural.width && badge.size.height >= natural.height,
+            "{id} clips status glyphs: badge {badge:?}, text {natural:?}"
+        );
+        assert!(title.frame().max().x < badge.min().x);
+        if values[0].contains('×') {
+            assert!(
+                title.frame().size.width >= title.cell().unwrap().cellSize().width,
+                "{id} truncates the group title or count"
+            );
+        }
+        assert!(badge.max().y < activity.frame().min().y);
+
+        let pet = fields
+            .iter()
+            .find(|field| field.stringValue().to_string() == FIXTURE_PET);
+        assert_eq!(pet.is_some(), has_pet, "{id} Pet visibility");
+        if let Some(pet) = pet {
+            assert!(pet.frame().size.width >= 33.0 && pet.frame().size.height >= 31.0);
+            assert!(
+                pet.frame().max().x < title.frame().min().x,
+                "{id} Pet and text collide"
+            );
+        }
+        for action in view.keyboard_controls() {
+            let frame = action.frame();
+            // SAFETY: Each candidate is mounted in the same main-thread window.
+            if unsafe { action.superview() }.as_deref() == Some(&*doc)
+                && frame.min().x >= row.max().x
+                && frame.mid().y >= row.min().y
+                && frame.mid().y < row.max().y
+            {
+                assert!(
+                    badge.max().x < frame.min().x,
+                    "{id} badge crowds a row action"
+                );
+            }
+        }
+        badge.max().x
+    }
+
+    fn assert_compact_scroll(view: &SessionsView, capture: Option<&Path>) {
+        let scroll = &scrollers(view)[0];
+        let doc = scroll.documentView().unwrap();
+        let find = |value: &str| {
+            descendants(view.view())
+                .into_iter()
+                .filter_map(|child| child.downcast::<NSTextField>().ok())
+                .find(|field| field.stringValue().to_string() == value)
+                .unwrap()
+        };
+        let cue = find("⌄  Scroll for more");
+        let heading = find("Completed  0");
+        let empty = find("No completed sessions");
+        let recent = find("Recent activity  0");
+        let heading = heading.convertRect_toView(heading.bounds(), Some(&doc));
+        let empty = empty.convertRect_toView(empty.bounds(), Some(&doc));
+        let recent = recent.convertRect_toView(recent.bounds(), Some(&doc));
+        let clip = scroll.contentView();
+        let initial = clip.bounds();
+        assert_eq!(initial.origin, NSPoint::ZERO);
+        assert!(!cue.isHidden());
+        assert!(
+            initial.max().y <= heading.min().y,
+            "next heading is clipped at rest"
+        );
+        let max_scroll = doc.frame().size.height - initial.size.height;
+        clip.scrollToPoint(NSPoint::new(0.0, (heading.min().y - 8.0).min(max_scroll)));
+        scroll.reflectScrolledClipView(&clip);
+        let completed = clip.bounds();
+        assert!(completed.min().y <= heading.min().y && completed.max().y >= empty.max().y);
+        save(view, capture, "compact-scroll-completed");
+
+        clip.scrollToPoint(NSPoint::new(0.0, max_scroll - 3.0));
+        scroll.reflectScrolledClipView(&clip);
+        assert!(!cue.isHidden(), "scroll cue disappeared before the bottom");
+        clip.scrollToPoint(NSPoint::new(0.0, max_scroll));
+        scroll.reflectScrolledClipView(&clip);
+        let bottom = clip.bounds();
+        assert!((bottom.max().y - doc.frame().max().y).abs() <= 0.5);
+        assert!(bottom.min().y <= recent.min().y && bottom.max().y >= recent.max().y);
+        assert!(cue.isHidden(), "scroll cue remained visible at the bottom");
+        save(view, capture, "compact-scroll-bottom");
+
+        clip.scrollToPoint(initial.origin);
+        scroll.reflectScrolledClipView(&clip);
+        assert_eq!(clip.bounds().origin, NSPoint::ZERO);
+        assert!(!cue.isHidden());
+    }
+
+    fn assert_recent_viewport(view: &SessionsView, visible_rows: usize) {
+        let (scroll, doc, event_lines) = scrollers(view)
+            .into_iter()
+            .find_map(|scroll| {
+                let doc = scroll.documentView()?;
+                let fields = labels(&doc);
+                let heading = fields.first()?;
+                if !heading
+                    .stringValue()
+                    .to_string()
+                    .starts_with("Recent activity")
+                {
+                    return None;
+                }
+                Some((scroll, doc, fields.into_iter().skip(1).collect::<Vec<_>>()))
+            })
+            .expect("independent Recent activity scroller");
+        assert_eq!(event_lines.len(), 8);
+        let clip = scroll.contentView();
+        let viewport = clip.bounds();
+        let (rows, remainder) = event_lines.as_chunks::<2>();
+        assert!(remainder.is_empty());
+        for (index, [first, last]) in rows.iter().enumerate() {
+            let first = first.frame();
+            let last = last.frame();
+            if index < visible_rows {
+                assert!(
+                    viewport.min().y <= first.min().y && viewport.max().y >= last.max().y,
+                    "Recent row {index} is clipped in {viewport:?}"
+                );
+            } else {
+                assert!(
+                    viewport.max().y <= first.min().y,
+                    "Recent row {index} peeks into {viewport:?}"
+                );
+            }
+        }
+        assert!(doc.frame().size.height > viewport.size.height);
+        clip.scrollToPoint(NSPoint::new(
+            0.0,
+            doc.frame().size.height - viewport.size.height,
+        ));
+        assert!(clip.bounds().max().y >= event_lines.last().unwrap().frame().max().y);
+        clip.scrollToPoint(viewport.origin);
     }
 
     fn click(view: &SessionsView, id: &str, label: &str) {
@@ -268,6 +449,51 @@ mod smoke {
             SessionStatus::Working
         );
         attach(&store, &view, NOW);
+        view.set_pet_renderer(|_, frame, mtm| {
+            let pet = NSTextField::labelWithString(&NSString::from_str(FIXTURE_PET), mtm);
+            pet.setFont(Some(&NSFont::systemFontOfSize(19.0)));
+            pet.setAlignment(NSTextAlignment::Center);
+            pet.setFrame(frame);
+            Some(pet.into_super().into_super())
+        });
+        let active_atlas = "group:active:cwd:/fixtures/workspaces/atlas";
+        let complete_atlas = "group:completed:cwd:/fixtures/workspaces/atlas";
+        let group = [
+            "atlas ×2",
+            "2 active · 2 sessions",
+            "/fixtures/workspaces/atlas",
+            "Needs input",
+        ];
+        let single = [
+            "beacon",
+            "Approval needed",
+            "/fixtures/workspaces/beacon",
+            "Needs input",
+        ];
+        let child = ["pi:main", "sol", "atlas", "Working"];
+        let done_group = [
+            "atlas ×2",
+            "2 done sessions",
+            "/fixtures/workspaces/atlas",
+            "Done",
+        ];
+        let done_single = [
+            "boreal",
+            "Fixture work complete",
+            "/fixtures/workspaces/boreal",
+            "Done",
+        ];
+        let assert_columns = || {
+            assert_eq!(
+                assert_row(&view, active_atlas, group, true),
+                assert_row(&view, "open:approval", single, true)
+            );
+            assert_eq!(
+                assert_row(&view, complete_atlas, done_group, true),
+                assert_row(&view, "open:done-c", done_single, true)
+            );
+        };
+        assert_columns();
         assert!(visible_text(&view, "Active  6"));
         assert!(visible_text(&view, "Completed  3"));
         assert!(visible_text(&view, "Approval needed"));
@@ -275,14 +501,22 @@ mod smoke {
         save(&view, output.as_deref(), "overview");
         root.setFrameSize(NSSize::new(560.0, 300.0));
         assert_eq!(view.view().frame().size.width, 560.0);
+        assert_columns();
+        assert_recent_viewport(&view, 1);
         save(&view, output.as_deref(), "panel-width");
+        root.setFrameSize(NSSize::new(560.0, 360.0));
+        assert_recent_viewport(&view, 2);
         root.setFrameSize(bounds.size);
 
-        let active_atlas = "group:active:cwd:/fixtures/workspaces/atlas";
-        let complete_atlas = "group:completed:cwd:/fixtures/workspaces/atlas";
         click(&view, active_atlas, "Expand atlas, 2 sessions");
         assert!(control(&view, "open:question").is_some());
         assert!(control(&view, "open:pi:main").is_some());
+        assert_eq!(focused_control(&window).as_deref(), Some(active_atlas));
+        assert_columns();
+        assert_eq!(
+            assert_row(&view, active_atlas, group, true),
+            assert_row(&view, "open:pi:main", child, false)
+        );
         assert!(visible_text(&view, "Last observed"));
         assert!(visible_text(&view, "Aborted"));
         save(&view, output.as_deref(), "expanded");
@@ -387,6 +621,9 @@ mod smoke {
 
         root.setFrameSize(NSSize::new(340.0, 250.0));
         assert_eq!(view.view().frame().size.width, 340.0);
+        assert_row(&view, active_atlas, group, true);
+        assert_row(&view, "open:approval", single, true);
+        assert_row(&view, "open:pi:main", child, false);
         let scrolls = scrollers(&view);
         assert_eq!(scrolls.len(), 1);
         let scroll = &scrolls[0];
@@ -421,6 +658,26 @@ mod smoke {
         );
         assert!(control(&view, "open:approval").is_none());
         assert!(actions.borrow().is_empty());
+
+        let mut one_session = store.project(NOW, None);
+        one_session
+            .sessions
+            .retain(|row| row.conversation_id == "approval");
+        view.apply(&one_session, &[], NOW, None);
+        for height in [142.0, 166.0] {
+            root.setFrameSize(NSSize::new(296.0, height));
+            assert_compact_scroll(&view, output.as_deref().filter(|_| height == 142.0));
+            if height == 142.0 {
+                save(&view, output.as_deref(), "compact-scroll-at-rest");
+            }
+        }
+        println!(
+            "AppKit Sessions smoke passed: aligned status columns, action clearance, compact scroll cue and complete lower headings."
+        );
+        assert!(!window.isVisible());
+        println!(
+            "AppKit Sessions smoke passed: distinct row text and badges, Pet clearance, whole Recent rows and offscreen rendering."
+        );
         println!(
             "AppKit Sessions smoke passed: overview, attention/error, task context, detail/back, focus, history guards, resize and scroll."
         );

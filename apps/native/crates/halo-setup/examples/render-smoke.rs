@@ -13,11 +13,14 @@ fn main() {
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{
-        NSAccessibility, NSApplication, NSBackingStoreType, NSBezierPath, NSBitmapImageFileType,
-        NSButton, NSColor, NSControl, NSPopUpButton, NSResponder, NSSegmentedControl, NSTextField,
-        NSView, NSWindow, NSWindowStyleMask,
+        NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSBackingStoreType,
+        NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSColor, NSControl,
+        NSControlStateValueOff, NSControlStateValueOn, NSPopUpButton, NSResponder, NSScrollView,
+        NSSegmentedControl, NSTextField, NSView, NSWindow, NSWindowStyleMask,
     };
-    use objc2_foundation::{NSDictionary, NSObject, NSPoint, NSRect, NSSize, ns_string};
+    use objc2_foundation::{
+        NSDictionary, NSNumber, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
+    };
     use serde_json::json;
 
     define_class!(
@@ -86,7 +89,36 @@ fn main() {
         })
     }
 
-    fn capture(view: &NSView, name: &str, output: Option<&std::path::Path>) {
+    fn find_scroll(view: &NSView) -> Option<Retained<NSScrollView>> {
+        let children = view.subviews();
+        (0..children.count()).find_map(|index| {
+            let child = children.objectAtIndex(index);
+            child
+                .downcast::<NSScrollView>()
+                .ok()
+                .or_else(|| find_scroll(&children.objectAtIndex(index)))
+        })
+    }
+
+    fn find_button(view: &NSView, id: &str) -> Option<Retained<NSButton>> {
+        let children = view.subviews();
+        (0..children.count()).find_map(|index| {
+            let child = children.objectAtIndex(index);
+            if child
+                .accessibilityIdentifier()
+                .is_some_and(|name| name.to_string() == id)
+            {
+                return child.downcast::<NSButton>().ok();
+            }
+            find_button(&child, id)
+        })
+    }
+
+    fn capture(
+        view: &NSView,
+        name: &str,
+        output: Option<&std::path::Path>,
+    ) -> Retained<NSBitmapImageRep> {
         let bounds = view.bounds();
         let bitmap = view.bitmapImageRepForCachingDisplayInRect(bounds).unwrap();
         view.cacheDisplayInRect_toBitmapImageRep(bounds, &bitmap);
@@ -112,10 +144,35 @@ fn main() {
             bitmap.pixelsHigh(),
             png.length()
         );
+        bitmap
+    }
+
+    fn selected_ink(bitmap: &NSBitmapImageRep, board: &NSView, button: &NSControl) -> f64 {
+        let size = board.bounds().size;
+        let point = button.convertPoint_toView(
+            NSPoint::new(14.0, button.bounds().size.height / 2.0),
+            Some(board),
+        );
+        let x = point.x * bitmap.pixelsWide() as f64 / size.width;
+        let y = (size.height - point.y) * bitmap.pixelsHigh() as f64 / size.height;
+        bitmap
+            .colorAtX_y(x as isize, y as isize)
+            .unwrap()
+            .redComponent()
+    }
+
+    fn cue_pixels(bitmap: &NSBitmapImageRep, center: f64) -> usize {
+        let x = (bitmap.pixelsWide() as f64 * center) as isize;
+        let bottom = bitmap.pixelsHigh();
+        (bottom - 24..bottom - 10)
+            .flat_map(|y| (x - 12..x + 12).map(move |x| (x, y)))
+            .filter(|&(x, y)| bitmap.colorAtX_y(x, y).unwrap().redComponent() < 0.54)
+            .count()
     }
 
     let mtm = MainThreadMarker::new().unwrap();
-    let _app = NSApplication::sharedApplication(mtm);
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Prohibited);
     let temporary = tempfile::tempdir().unwrap();
     let store_dir = temporary.path().join("settings");
     let actions = Rc::new(RefCell::new(Vec::new()));
@@ -133,7 +190,7 @@ fn main() {
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
-            bounds(410.0, 390.0),
+            bounds(320.0, 390.0),
             NSWindowStyleMask::Borderless,
             NSBackingStoreType::Buffered,
             false,
@@ -144,7 +201,7 @@ fn main() {
     }
     // SAFETY: NSView's designated initializer. The fixture supplies the same parchment as ShellView.
     let board: Retained<FixtureBoard> =
-        unsafe { msg_send![FixtureBoard::alloc(mtm), initWithFrame: bounds(410.0, 390.0)] };
+        unsafe { msg_send![FixtureBoard::alloc(mtm), initWithFrame: bounds(320.0, 390.0)] };
     window.setContentView(Some(&board));
     let output = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let primary = DisplayPreference {
@@ -256,7 +313,32 @@ fn main() {
         "Real AppKit target/action → Off to On → detached and dropped NSView → new Store and NSView → display On, system Agent, revision {}",
         saved.revision
     );
-    capture(&board, "setup-wide-display", output.as_deref());
+    let display = capture(&board, "setup-wide-display", output.as_deref());
+    for (id, state) in [
+        ("setup-display", NSControlStateValueOn),
+        ("setup-pet", NSControlStateValueOff),
+    ] {
+        let button = control(&view, id);
+        assert_eq!(button.downcast_ref::<NSButton>().unwrap().state(), state);
+        assert!(button.accessibilityLabel().is_some());
+        let ink = selected_ink(&display, &board, &button);
+        assert!(if state == NSControlStateValueOn {
+            ink < 0.20
+        } else {
+            ink > 0.60
+        });
+    }
+    let arm = control(&view, "setup-battery-armed");
+    // SAFETY: NSButton's accessibility role is an AppKit NSString.
+    let role: Retained<NSString> = unsafe { msg_send![&*arm, accessibilityRole] };
+    assert_eq!(role.to_string(), "AXCheckBox");
+    // SAFETY: The custom checkbox exposes its AppKit state as an NSNumber.
+    let value: Retained<NSNumber> = unsafe { msg_send![&*arm, accessibilityValue] };
+    assert!(!value.boolValue());
+    assert_eq!(
+        arm.downcast_ref::<NSButton>().unwrap().state(),
+        NSControlStateValueOff
+    );
 
     let count = actions.borrow().len();
     let threshold = control(&view, "setup-battery-threshold");
@@ -287,7 +369,14 @@ fn main() {
         ..Default::default()
     };
     view.set_battery_status(battery.clone());
-    click(&view, "setup-battery-armed");
+    let arm = control(&view, "setup-battery-armed");
+    assert!(window.makeFirstResponder(Some(&arm)));
+    let first = window.firstResponder().unwrap();
+    let arm_responder: &NSResponder = &arm;
+    assert!(std::ptr::eq(arm_responder, &*first));
+    // SAFETY: Send the native accessibility action to this enabled fixture checkbox.
+    let pressed: bool = unsafe { msg_send![&*arm, accessibilityPerformPress] };
+    assert!(pressed);
     assert!(matches!(
         actions.borrow().last(),
         Some(SetupAction::SetBatterySleepArmed(true))
@@ -310,6 +399,32 @@ fn main() {
 
     click(&view, "setup-pet");
     capture(&board, "setup-wide-pet", output.as_deref());
+    for width in [830.0, 320.0] {
+        window.setContentSize(NSSize::new(width, 390.0));
+        for id in [
+            "setup-pet-eyes",
+            "setup-pet-head",
+            "setup-pet-body",
+            "setup-pet-top",
+        ] {
+            assert_eq!(control(&view, id).bounds().size.width, 166.0);
+        }
+    }
+    let before_scroll = capture(&board, "setup-narrow-pet", output.as_deref());
+    let scroll = find_scroll(view.view()).unwrap();
+    let doc = scroll.documentView().unwrap();
+    let clip = scroll.contentView();
+    let end = doc.bounds().size.height - clip.bounds().size.height;
+    assert!(end > 0.0);
+    clip.scrollToPoint(NSPoint::new(0.0, end));
+    scroll.reflectScrolledClipView(&clip);
+    let after_scroll = capture(&board, "setup-narrow-pet-end", output.as_deref());
+    assert!(cue_pixels(&before_scroll, 0.5) > 3);
+    assert_eq!(cue_pixels(&after_scroll, 0.5), 0);
+    assert!(fully_visible(&control(&view, "setup-motion-error")));
+    println!(
+        "AppKit visual assertions: wide selection contrasts, native checkbox role retained, Pet popups align at 320 and 830pt, bottom cue clears at the end"
+    );
 
     view.select_section(SetupSection::Connection);
     click(&view, "setup-install-agy");
@@ -400,6 +515,46 @@ fn main() {
     );
     window.setContentSize(NSSize::new(830.0, 430.0));
     capture(&board, "setup-wide-connection", output.as_deref());
+
+    view.set_status(SetupStatus::default());
+    window.setContentSize(NSSize::new(1040.0, 416.0));
+    let install = find_button(view.view(), "setup-install-letta").unwrap();
+    assert!(!install.isEnabled());
+    let action_count = actions.borrow().len();
+    // SAFETY: This is the installed AppKit accessibility action on the synthetic disabled button.
+    let pressed: bool = unsafe { msg_send![&*install, accessibilityPerformPress] };
+    assert!(!pressed);
+    assert_eq!(actions.borrow().len(), action_count);
+    let camera = find_text(
+        view.view(),
+        "Unavailable. Movement uses the camera only after you choose a specific exercise.",
+    )
+    .unwrap();
+    let scroll = find_scroll(view.view()).unwrap();
+    let clip = scroll.contentView();
+    let document = scroll.documentView().unwrap();
+    let camera_frame = camera.convertRect_toView(camera.bounds(), Some(&document));
+    let boundary = camera_frame.origin.y + camera_frame.size.height / 2.0 + 2.0;
+    clip.scrollToPoint(NSPoint::new(0.0, boundary - clip.bounds().size.height));
+    scroll.reflectScrolledClipView(&clip);
+    let visible = scroll.documentVisibleRect();
+    assert!((visible.origin.y + visible.size.height - boundary).abs() < 1.0);
+    let faded = capture(&board, "setup-1040-camera-fade", output.as_deref());
+    let frame = scroll.convertRect_toView(scroll.bounds(), Some(&board));
+    let scale = faded.pixelsHigh() as f64 / board.bounds().size.height;
+    let edge_y = ((board.bounds().size.height - frame.origin.y - 2.0) * scale) as isize;
+    let edge_x = ((frame.origin.x + 15.0) * scale) as isize;
+    assert!(
+        (edge_x..edge_x + 500).all(|x| faded.colorAtX_y(x, edge_y).unwrap().redComponent() > 0.75)
+    );
+    let end = document.bounds().size.height - clip.bounds().size.height;
+    clip.scrollToPoint(NSPoint::new(0.0, end));
+    scroll.reflectScrolledClipView(&clip);
+    assert!(fully_visible(&control(&view, "setup-check-backup")));
+    capture(&board, "setup-1040-connection-end", output.as_deref());
+    println!(
+        "1040pt Camera text faded at the clipping edge; disabled installer rejected AX press; final backup control remained fully visible"
+    );
     window.setContentView(None);
 }
 

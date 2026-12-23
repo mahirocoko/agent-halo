@@ -191,7 +191,7 @@ impl Board {
                     }
                 }
             });
-            let document = Canvas::new(mtm, None, 0.0);
+            let document = Canvas::new(mtm, Some(0x000000), 0.0);
             let viewport = scroll(mtm, &document);
             viewport.setAccessibilityIdentifier(Some(&NSString::from_str("focus-viewport")));
             let pomodoro = PomodoroCard::new(mtm, action.clone(), relayout);

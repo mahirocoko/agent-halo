@@ -14,9 +14,9 @@ serde_json = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityProtocols", "NSAppearance", "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSMenu", "NSMenuItem", "NSPopUpButton", "NSResponder", "NSScrollView", "NSScroller", "NSSegmentedCell", "NSSegmentedControl", "NSSplitView", "NSText", "NSTextField", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSNotification", "NSObject", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityConstants", "NSAccessibilityProtocols", "NSAppearance", "NSAttributedString", "NSBezierPath", "NSButton", "NSButtonCell", "NSCell", "NSClipView", "NSColor", "NSControl", "NSEvent", "NSFont", "NSFontDescriptor", "NSGradient", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSPopUpButton", "NSResponder", "NSScrollView", "NSScroller", "NSSegmentedCell", "NSSegmentedControl", "NSSplitView", "NSStringDrawing", "NSText", "NSTextField", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSValue"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSGraphics", "NSImageRep"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSGraphics", "NSImageRep", "NSRunningApplication"] }
 tempfile = "3"

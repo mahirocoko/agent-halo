@@ -73,14 +73,25 @@ fn refresh(inner: &Rc<Inner>, parent: &NSView, width: f64, panel: Panel, busy: b
     } else {
         "Services"
     };
-    let title = if busy { "Refreshing…" } else { "↻" };
     let label = format!("{} {name}", if busy { "Refreshing" } else { "Refresh" });
-    let width_button = if busy { 74.0 } else { 28.0 };
+    if busy {
+        let status = text(
+            parent,
+            rect(width - 87.0, 0.0, 87.0, 25.0),
+            "Refreshing…",
+            10.0,
+            true,
+            crate::native::DARK_INK,
+        );
+        status.setAlignment(NSTextAlignment::Right);
+        status.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+        return;
+    }
     let button = button(
         parent,
-        rect(width - width_button, 0.0, width_button, 25.0),
-        title,
-        !busy,
+        rect(width - 28.0, 0.0, 28.0, 25.0),
+        "↻",
+        true,
         inner.action(
             |inner, panel| {
                 inner.start(panel, true);
@@ -340,16 +351,15 @@ fn service_row(
         if expanded { "Collapse" } else { "Expand" },
         service.port
     );
-    let button_label = format!("{} {name}", if expanded { "▾" } else { "▸" });
     let disclose = button(
         &row.view,
         rect(11.0, 0.0, row.width - trailing - 11.0, 22.0),
-        &button_label,
+        name,
         !state.service_busy(),
         inner.action(Inner::toggle_listener, key.clone()),
     );
     let label = NSString::from_str(&disclosure);
-    disclose.setAlignment(NSTextAlignment::Left);
+    disclose.disclosure(expanded);
     disclose.setAccessibilityLabel(Some(&label));
     disclose.setAccessibilityExpanded(expanded);
     disclose.setAccessibilityIdentifier(Some(&NSString::from_str(&format!(
@@ -644,14 +654,14 @@ fn mount_cards(
             &doc,
             rect(0.0, 0.0, width, overview_height),
             SLATE,
-            ("MONITOR", title),
+            Some(("MONITOR", title)),
             overview,
         );
         stack_card(
             &doc,
             rect(0.0, overview_height + GAP, width, detail_height),
             tone,
-            detail_header,
+            Some(detail_header),
             detail,
         );
         tray.setDocumentView(Some(&doc));

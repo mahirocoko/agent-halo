@@ -29,6 +29,7 @@ use objc2_app_kit::{NSControl, NSModalResponseOK, NSOpenPanel, NSView, NSWorkspa
 use objc2_foundation::{NSRect, NSTimer, NSURL, ns_string};
 
 use crate::power_product::{BatteryAction, BatteryUi, lid_phase};
+use crate::session_pet::{Appearance, Artwork};
 use crate::shell::{Shell, timer};
 use crate::system_product::{
     FixtureBackend, GuardedBackend, PreferencesWriter, ServiceAccess, read_focus_layout,
@@ -112,6 +113,8 @@ impl LocalConfig {
 pub(crate) struct Product {
     shell: Weak<Shell>,
     sessions: SessionsView,
+    session_pet: Rc<Artwork>,
+    session_pet_appearance: Cell<Option<Appearance>>,
     focus: FocusView,
     setup: SetupView,
     system: SystemPanels,
@@ -161,8 +164,16 @@ impl Product {
             .map(read_preferences)
             .unwrap_or_default();
         let (send, events) = mpsc::sync_channel(64);
-        let sessions =
-            SessionsView::new(mtm, NSRect::ZERO, callback(send.clone(), Event::Sessions));
+        let session_events = callback(send.clone(), Event::Sessions);
+        let session_shell = Rc::downgrade(shell);
+        let sessions = SessionsView::new(mtm, NSRect::ZERO, move |action| {
+            if let SessionAction::SelectionChanged(id) = &action
+                && let Some(shell) = session_shell.upgrade()
+            {
+                shell.set_session_selection(id.is_some());
+            }
+            session_events(action);
+        });
         let focus = FocusView::new(mtm, Rc::new(callback(send.clone(), Event::Focus)));
         let setup = SetupView::new(
             mtm,
@@ -224,6 +235,8 @@ impl Product {
         let product = Rc::new(Self {
             shell: Rc::downgrade(shell),
             sessions,
+            session_pet: Rc::default(),
+            session_pet_appearance: Cell::default(),
             focus,
             setup,
             system,
@@ -603,14 +616,6 @@ impl Product {
         let runtime = self.runtime.borrow();
         match action {
             SessionAction::SelectionChanged(id) => {
-                if let Some(shell) = self.shell.upgrade() {
-                    let rows = self
-                        .newest
-                        .borrow()
-                        .as_ref()
-                        .map_or(0, |snapshot| snapshot.sessions.len());
-                    shell.set_session_layout(rows, id.is_some());
-                }
                 if runtime.select_session(id).is_err() {
                     self.session_unavailable();
                 }
@@ -1162,7 +1167,20 @@ impl Product {
     }
 
     fn apply_settings(&self) {
-        if let Some(settings) = self.settings.borrow().as_ref() {
+        let settings = self.settings.borrow();
+        let appearance = settings
+            .as_ref()
+            .map_or_else(Appearance::default, |settings| Appearance {
+                identity: settings.pet,
+                loadout: settings.loadout,
+                motion: settings.motion,
+            });
+        if self.session_pet_appearance.replace(Some(appearance)) != Some(appearance) {
+            let artwork = self.session_pet.clone();
+            self.sessions
+                .set_pet_renderer(move |row, frame, mtm| artwork.view(appearance, row, frame, mtm));
+        }
+        if let Some(settings) = settings.as_ref() {
             if let Some(shell) = self.shell.upgrade() {
                 shell.set_display(settings.display.as_ref().map(|preference| {
                     halo_platform::DisplayPreference {
@@ -1188,6 +1206,7 @@ impl Product {
                 }
             }
         }
+        drop(settings);
         self.sync_power();
     }
 

@@ -540,12 +540,7 @@ export const SetupPanel = ({
                             : 'Tauri runtime needed'}
                       </span>
                     </span>
-                    <button
-                      className="pill-btn accent"
-                      type="button"
-                      onClick={install}
-                      data-tauri-drag-region="false"
-                    >
+                    <button className="pill-btn accent" type="button" onClick={install} data-tauri-drag-region="false">
                       <Download size={12} strokeWidth={2.3} />
                       {status.installed ? 'Reinstall' : 'Install'}
                     </button>

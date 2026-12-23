@@ -32,6 +32,8 @@ pub enum FocusIntent {
 }
 
 #[cfg(target_os = "macos")]
+mod chrome;
+#[cfg(target_os = "macos")]
 mod divider;
 #[cfg(target_os = "macos")]
 mod native;

@@ -706,7 +706,10 @@ fn decode_hex_utf8(text: &str) -> Option<String> {
         .trim()
         .trim_start_matches("0x")
         .trim_start_matches("0X");
-    if hex.is_empty() || hex.len() % 2 != 0 || !hex.chars().all(|char| char.is_ascii_hexdigit()) {
+    if hex.is_empty()
+        || !hex.len().is_multiple_of(2)
+        || !hex.chars().all(|char| char.is_ascii_hexdigit())
+    {
         return None;
     }
 
@@ -1167,11 +1170,11 @@ fn codex_ccusage_daily(auth_state: &CodexAuthState) -> Option<CcusageDailyUsage>
         }
     }
 
-    let usage = (|| {
+    let usage = {
         let since = codex_ccusage_since_string(30);
         let home_path = codex_home_for_ccusage(auth_state);
         run_ccusage_codex_daily(&since, home_path.as_deref())
-    })();
+    };
 
     let Some(usage) = usage else {
         if let Ok(mut guard) = in_flight.lock() {
@@ -2066,7 +2069,10 @@ fn parse_json_or_hex<T: for<'de> Deserialize<'de>>(text: &str) -> Option<T> {
     if let Some(stripped) = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X")) {
         hex = stripped;
     }
-    if hex.is_empty() || hex.len() % 2 != 0 || !hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    if hex.is_empty()
+        || !hex.len().is_multiple_of(2)
+        || !hex.chars().all(|ch| ch.is_ascii_hexdigit())
+    {
         return None;
     }
     let bytes = (0..hex.len())
@@ -3292,12 +3298,11 @@ fn unix_millis_to_iso(ms: i64) -> Option<String> {
     time::OffsetDateTime::from_unix_timestamp(seconds)
         .ok()
         .and_then(|value| value.replace_nanosecond(nanos).ok())
-        .map(|value| {
+        .and_then(|value| {
             value
                 .format(&time::format_description::well_known::Rfc3339)
                 .ok()
         })
-        .flatten()
 }
 
 #[derive(Debug, Clone)]

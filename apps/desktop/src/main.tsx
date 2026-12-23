@@ -2328,7 +2328,11 @@ const App = () => {
                         )
                       }
                       onInstallAgyHooks={() =>
-                        void installIntegration('install_agent_halo_agy_hooks', setAgyHookStatus, 'AGY hooks install failed')
+                        void installIntegration(
+                          'install_agent_halo_agy_hooks',
+                          setAgyHookStatus,
+                          'AGY hooks install failed',
+                        )
                       }
                       onInstallCursorHooks={() =>
                         void installIntegration(
@@ -2338,7 +2342,11 @@ const App = () => {
                         )
                       }
                       onInstallCodexHooks={() =>
-                        void installIntegration('install_agent_halo_codex_hooks', setCodexHookStatus, 'Codex hooks install failed')
+                        void installIntegration(
+                          'install_agent_halo_codex_hooks',
+                          setCodexHookStatus,
+                          'Codex hooks install failed',
+                        )
                       }
                       onHaloBotLoadoutChange={updateHaloBotLoadout}
                       onKeepAwakeChange={updateKeepAwakeMode}

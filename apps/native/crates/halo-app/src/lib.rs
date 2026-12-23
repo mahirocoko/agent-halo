@@ -2,6 +2,7 @@ mod integrated_smoke;
 mod migration;
 mod power_product;
 mod product;
+mod session_pet;
 mod shell;
 mod smoke;
 mod system_product;

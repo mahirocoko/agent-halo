@@ -4,7 +4,10 @@ fn main() {
     use std::path::PathBuf;
     use std::rc::Rc;
 
-    use halo_focus::{FocusAction, FocusController, PomodoroPhase, PomodoroSettings, TimerStatus};
+    use halo_focus::{
+        FocusAction, FocusController, FocusEffect, NotificationOutcome, PomodoroPhase,
+        PomodoroSettings, TimerStatus,
+    };
     use halo_focus_ui::{FocusIntent, FocusView, MoveState, MovementExercise};
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, Message};
@@ -43,6 +46,12 @@ fn main() {
         unsafe { button.performClick(None) };
     }
 
+    fn assert_disabled(button: &NSButton) {
+        assert!(!button.isEnabled());
+        assert!(!button.isAccessibilityEnabled());
+        assert!(!button.acceptsFirstResponder());
+    }
+
     fn field(root: &NSView, id: &str) -> Retained<NSTextField> {
         find(root, id)
             .unwrap_or_else(|| panic!("Missing {id}"))
@@ -55,6 +64,23 @@ fn main() {
             .unwrap_or_else(|| panic!("Missing {id}"))
             .downcast()
             .unwrap()
+    }
+
+    fn assert_status(root: &NSView, expected: &str) {
+        for id in ["focus-pomodoro-status", "focus-stopwatch-status"] {
+            let field = field(root, id);
+            assert!(!field.isHiddenOrHasHiddenAncestor());
+            assert_eq!(
+                field.accessibilityRole().unwrap().to_string(),
+                "AXStaticText"
+            );
+            let text = field
+                .accessibilityValue()
+                .unwrap()
+                .downcast::<NSString>()
+                .unwrap();
+            assert_eq!(text.to_string(), expected);
+        }
     }
 
     fn mouse(window: &NSWindow, kind: NSEventType, x: f64, clicks: isize) -> Retained<NSEvent> {
@@ -72,11 +98,56 @@ fn main() {
         ).unwrap()
     }
 
+    fn visible_label(root: &NSView, text: &str) -> Option<Retained<NSTextField>> {
+        if let Some(label) = root.downcast_ref::<NSTextField>()
+            && !label.isHiddenOrHasHiddenAncestor()
+            && label.stringValue().to_string() == text
+        {
+            return Some(label.retain());
+        }
+        root.subviews()
+            .iter()
+            .find_map(|view| visible_label(&view, text))
+    }
+
     fn has_label(root: &NSView, text: &str) -> bool {
-        let own = root.downcast_ref::<NSTextField>().is_some_and(|label| {
-            !label.isHiddenOrHasHiddenAncestor() && label.stringValue().to_string() == text
-        });
-        own || root.subviews().iter().any(|view| has_label(&view, text))
+        visible_label(root, text).is_some()
+    }
+
+    fn assert_cadence_caption_fits(root: &NSView) {
+        let caption = visible_label(root, "Long break every").expect("complete cadence caption");
+        let input = field(root, "long-break-every");
+        let caption_frame = caption.frame();
+        let cell = caption.cell().unwrap();
+        assert!(
+            cell.wraps(),
+            "the cadence caption must wrap instead of truncating"
+        );
+        let needed = cell.cellSizeForBounds(frame(caption_frame.size.width, 1_000.0));
+        assert!(needed.width <= caption_frame.size.width);
+        assert!(
+            needed.height <= caption_frame.size.height,
+            "the caption's last line must fit"
+        );
+        assert!(caption_frame.origin.y + caption_frame.size.height <= input.frame().origin.y);
+        assert_eq!(
+            input.accessibilityLabel().unwrap().to_string(),
+            "Focus sessions before long break"
+        );
+    }
+
+    fn edit_setting(input: &NSTextField, contents: &str) {
+        let editor = input.currentEditor().expect("AppKit field editor");
+        editor.setString(&NSString::from_str(contents));
+        editor.setSelectedRange(NSRange::new(contents.len(), 0));
+        // SAFETY: This notification identifies the fixture's retained input.
+        let notice = unsafe {
+            NSNotification::notificationWithName_object(
+                &NSString::from_str("NSControlTextDidChangeNotification"),
+                Some(input),
+            )
+        };
+        input.delegate().unwrap().controlTextDidChange(&notice);
     }
 
     fn png(view: &NSView, file: PathBuf) {
@@ -99,6 +170,18 @@ fn main() {
             data.length(),
             file.display()
         );
+    }
+
+    fn capture_highlighted(root: &NSView, identifiers: &[&str], file: PathBuf) {
+        let buttons: Vec<_> = identifiers.iter().map(|id| control(root, id)).collect();
+        for button in &buttons {
+            assert!(button.isEnabled());
+            button.highlight(true);
+        }
+        png(root, file);
+        for button in &buttons {
+            button.highlight(false);
+        }
     }
 
     fn dispatch(
@@ -156,6 +239,12 @@ fn main() {
         "25:00"
     );
     focus.update(&model, now, &MoveState::Ready);
+    for id in ["focus-pomodoro-restart", "focus-stopwatch-clear"] {
+        let button = control(root, id);
+        assert_disabled(&button);
+        click(&button);
+        assert!(events.borrow().is_empty());
+    }
     let keys: Vec<_> = focus
         .keyboard_controls()
         .map(|control| control.accessibilityIdentifier().unwrap().to_string())
@@ -181,19 +270,17 @@ fn main() {
             .to_string(),
         "Start 10 Overhead Reaches movement break"
     );
+    assert_status(root, "Ready");
     png(root, path.join("focus-wide.png"));
-    let highlighted = [
-        control(root, "focus-pomodoro-start"),
-        control(root, "focus-stopwatch-start"),
-        control(root, "focus-move-squat"),
-    ];
-    for button in &highlighted {
-        button.highlight(true);
-    }
-    png(root, path.join("focus-highlighted.png"));
-    for button in &highlighted {
-        button.highlight(false);
-    }
+    capture_highlighted(
+        root,
+        &[
+            "focus-pomodoro-start",
+            "focus-stopwatch-start",
+            "focus-move-squat",
+        ],
+        path.join("focus-highlighted.png"),
+    );
 
     click(&control(root, "focus-pomodoro-start"));
     dispatch(&mut model, &events, FocusAction::StartPomodoro, now);
@@ -226,30 +313,31 @@ fn main() {
     );
     assert!(window.makeFirstResponder(Some(&input)));
     let editor = input.currentEditor().expect("AppKit field editor");
-    let edit = |contents: &str| {
-        editor.setString(&NSString::from_str(contents));
-        editor.setSelectedRange(NSRange::new(contents.len(), 0));
-        let notice = unsafe {
-            NSNotification::notificationWithName_object(
-                &NSString::from_str("NSControlTextDidChangeNotification"),
-                Some(&input),
-            )
-        };
-        input.delegate().unwrap().controlTextDidChange(&notice);
-    };
-    edit("121");
-    assert!(!control(root, "focus-settings-apply").isEnabled());
+    edit_setting(&input, "121");
+    let apply = control(root, "focus-settings-apply");
+    assert_disabled(&apply);
     assert!(has_label(root, "1–120"));
-    edit("40");
-    assert!(control(root, "focus-settings-apply").isEnabled());
+    root.setFrameSize(NSSize::new(540.0, 470.0));
+    assert_cadence_caption_fits(root);
+    png(root, path.join("focus-settings-invalid.png"));
+    apply.highlight(true);
+    png(root, path.join("focus-settings-invalid-highlighted.png"));
+    apply.highlight(false);
+    edit_setting(&input, "40");
+    assert!(apply.isEnabled());
+    assert!(apply.isAccessibilityEnabled());
     model.dispatch(FocusAction::Tick, now + 2_000);
     focus.update(&model, now + 2_000, &MoveState::Ready);
     assert_eq!(input.currentEditor().unwrap(), editor);
     assert_eq!(editor.string().to_string(), "40");
     assert_eq!(editor.selectedRange(), NSRange::new(2, 0));
-    root.setFrameSize(NSSize::new(540.0, 450.0));
     assert_eq!(input.currentEditor().unwrap(), editor);
     png(root, path.join("focus-settings.png"));
+    capture_highlighted(
+        root,
+        &["focus-settings-defaults", "focus-settings-apply"],
+        path.join("focus-settings-highlighted.png"),
+    );
     root.setFrameSize(bounds.size);
 
     click(&control(root, "focus-settings-apply"));
@@ -383,6 +471,11 @@ fn main() {
     );
     assert!(has_label(root, "Could not open Pet"));
     png(root, path.join("focus-history.png"));
+    capture_highlighted(
+        root,
+        &["focus-stopwatch-clear"],
+        path.join("focus-history-highlighted.png"),
+    );
 
     root.setFrameSize(NSSize::new(345.0, 638.0));
     assert_eq!(root.bounds().size, NSSize::new(345.0, 638.0));
@@ -528,8 +621,81 @@ fn main() {
     assert!((restored_divider.frame().origin.x - baseline).abs() < 0.01);
     assert_eq!(restored.layout_ratios(), [0.40, 0.32, 0.28]);
 
+    // Exercise badge and notice styles from real model transitions while all
+    // notification effects remain in this invisible, in-memory fixture.
+    let mut appearance = FocusController::default();
+    restored_root.setFrameSize(NSSize::new(1016.0, 414.0));
+    restored.update(&appearance, now, &MoveState::Ready);
+    let toggle = control(restored_root, "focus-settings-toggle");
+    click(&toggle);
+    assert!(!field(restored_root, "focus-minutes").isHiddenOrHasHiddenAncestor());
+    assert_disabled(&control(restored_root, "focus-pomodoro-restart"));
+    assert_disabled(&control(restored_root, "focus-stopwatch-clear"));
+    assert_cadence_caption_fits(restored_root);
+    png(restored_root, path.join("focus-wide-settings-ready.png"));
+    restored_root.setFrameSize(NSSize::new(320.0, 650.0));
+    let cadence = field(restored_root, "long-break-every");
+    assert!(window.makeFirstResponder(Some(&cadence)));
+    edit_setting(&cadence, "13");
+    assert_disabled(&control(restored_root, "focus-settings-apply"));
+    assert!(has_label(restored_root, "2–12"));
+    assert_cadence_caption_fits(restored_root);
+    png(
+        restored_root,
+        path.join("focus-narrow-settings-invalid.png"),
+    );
+    click(&toggle);
+    restored_root.setFrameSize(NSSize::new(1016.0, 414.0));
+    let token = appearance
+        .dispatch(FocusAction::StartPomodoro, now)
+        .into_iter()
+        .find_map(|effect| match effect {
+            FocusEffect::Notification(effect) => Some(effect.token),
+            _ => None,
+        })
+        .expect("synthetic notification request");
+    appearance.dispatch(FocusAction::StartStopwatch, now);
+    let error = "Notification permission unavailable in this fixture.";
+    appearance.dispatch(
+        FocusAction::NotificationFinished {
+            token,
+            outcome: NotificationOutcome::Failed(error.into()),
+        },
+        now,
+    );
+    restored.update(&appearance, now + 15_000, &MoveState::Ready);
+    assert_status(restored_root, "Running");
+    let notice = field(restored_root, "focus-pomodoro-notification");
+    assert!(!notice.isHiddenOrHasHiddenAncestor());
+    assert_eq!(notice.stringValue().to_string(), error);
+    png(restored_root, path.join("focus-wide-notice.png"));
+    capture_highlighted(
+        restored_root,
+        &[
+            "focus-pomodoro-start",
+            "focus-pomodoro-restart",
+            "focus-pomodoro-skip",
+            "focus-pomodoro-reset",
+            "focus-settings-toggle",
+            "focus-stopwatch-start",
+            "focus-stopwatch-finish",
+            "focus-stopwatch-discard",
+            "focus-move-squat",
+            "focus-move-reach",
+            "focus-move-companion",
+        ],
+        path.join("focus-wide-highlighted.png"),
+    );
+
+    appearance.dispatch(FocusAction::PausePomodoro, now + 15_000);
+    appearance.dispatch(FocusAction::PauseStopwatch, now + 15_000);
+    restored_root.setFrameSize(NSSize::new(345.0, 638.0));
+    restored.update(&appearance, now + 15_000, &MoveState::Ready);
+    assert_status(restored_root, "Paused");
+    png(restored_root, path.join("focus-narrow-paused.png"));
+
     println!(
-        "Verified AppKit timer controls, editing through ticks, history, confirmation detach, typed Move actions, divider drag/arrow/reset, and restored layout on a fresh mount"
+        "Verified AppKit timer controls and badges, cadence caption fit, disabled keyboard/AX states, notification notice, editing through ticks, history, confirmation detach, typed Move actions, divider drag/arrow/reset, and restored layout on a fresh mount"
     );
     window.close();
 }

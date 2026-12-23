@@ -30,6 +30,24 @@ const SAND: u32 = 0xc1b985;
 const PARCHMENT: u32 = 0xb8b099;
 const GAP: f64 = 10.0;
 const PAD: f64 = 12.0;
+const CARD_RADIUS: f64 = 16.0;
+const CARD_SCROLL_INSET: f64 = 3.0;
+const RECENT_HEADER_HEIGHT: f64 = 31.0;
+const RECENT_ROW_HEIGHT: f64 = 37.0;
+const RECENT_EMPTY_HEIGHT: f64 = 62.0;
+const SECTION_HEADER_HEIGHT: f64 = 32.0;
+const SESSION_ROW_HEIGHT: f64 = 70.0;
+const SESSION_ROW_GAP: f64 = 5.0;
+const STATUS_MARKER_SIZE: f64 = 23.0;
+const PET_WIDTH: f64 = 33.0;
+const PET_ADVANCE: f64 = PET_WIDTH + 3.0;
+const ROW_TEXT_GAP: f64 = 6.0;
+const MIN_ROW_TEXT_WITH_PET: f64 = 68.0;
+const ROW_ICON_ACTION_WIDTH: f64 = 25.0;
+const ROW_ACTION_GAP: f64 = 4.0;
+const BADGE_SIDE_PADDING: f64 = 4.0;
+const TITLE_BADGE_GAP: f64 = 4.0;
+const STACKED_SCROLL_CUE_HEIGHT: f64 = 16.0;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Pane {
@@ -83,8 +101,37 @@ impl Canvas {
     fn backdrop(&self, tone: u32) {
         self.ivars()
             .borrow_mut()
-            .insert(0, Shape(self.bounds(), 16.0, tone, 1.0));
+            .insert(0, Shape(self.bounds(), CARD_RADIUS, tone, 1.0));
         self.setNeedsDisplay(true);
+    }
+}
+
+define_class!(
+    // SAFETY: The AppKit scroll view and its visual cue are main-thread-only.
+    #[unsafe(super(NSScrollView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloSessionsStackedScroll"]
+    #[ivars = RefCell<Option<Retained<NSTextField>>>]
+    struct StackedScroll;
+
+    impl StackedScroll {
+        #[unsafe(method(reflectScrolledClipView:))]
+        fn reflect_clip(&self, clip: &NSClipView) {
+            // SAFETY: Let AppKit update the native scroller from its own clip view.
+            unsafe { msg_send![super(self), reflectScrolledClipView: clip] }
+            if let Some(cue) = self.ivars().borrow().as_ref() {
+                let bottom = self.documentView().map_or(0.0, |doc| doc.frame().max().y);
+                cue.setHidden(clip.bounds().max().y + 0.5 >= bottom);
+            }
+        }
+    }
+);
+
+impl StackedScroll {
+    fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RefCell::default());
+        // SAFETY: Initialize the AppKit scroll view with its designated frame initializer.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 }
 
@@ -181,6 +228,7 @@ fn color(rgb: u32, alpha: f64) -> Retained<NSColor> {
 
 fn rounded(frame: NSRect, radius: f64, rgb: u32, alpha: f64) {
     if frame.size.width > 0.0 && frame.size.height > 0.0 {
+        let radius = radius.min(frame.size.width.min(frame.size.height) / 2.0);
         color(rgb, alpha).setFill();
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, radius, radius).fill();
     }
@@ -194,7 +242,20 @@ fn text(
     bold: bool,
     rgb: u32,
 ) -> Retained<NSTextField> {
-    let field = NSTextField::labelWithString(&NSString::from_str(value), parent.mtm());
+    let field = native_label(parent.mtm(), value, size, bold, rgb);
+    field.setFrame(frame);
+    parent.addSubview(&field);
+    field
+}
+
+fn native_label(
+    mtm: MainThreadMarker,
+    value: &str,
+    size: f64,
+    bold: bool,
+    rgb: u32,
+) -> Retained<NSTextField> {
+    let field = NSTextField::labelWithString(&NSString::from_str(value), mtm);
     let weight = if bold {
         unsafe { NSFontWeightSemibold }
     } else {
@@ -204,8 +265,6 @@ fn text(
     field.setTextColor(Some(&color(rgb, 1.0)));
     field.setUsesSingleLineMode(true);
     field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    field.setFrame(frame);
-    parent.addSubview(&field);
     field
 }
 
@@ -224,14 +283,27 @@ fn wrap(parent: &NSView, value: &str, x: f64, y: f64, width: f64, size: f64, rgb
     height
 }
 
-fn status(row: &SessionSummary) -> (&'static str, &'static str, u32, u32) {
-    match row.status {
+struct StatusAppearance {
+    label: &'static str,
+    glyph: &'static str,
+    background: u32,
+    ink: u32,
+}
+
+fn status_appearance(status: SessionStatus) -> StatusAppearance {
+    let (label, glyph, background, ink) = match status {
         SessionStatus::Attention => ("Needs input", "!", 0xe8b788, 0x603103),
         SessionStatus::Done => ("Done", "✓", 0xc3cfc6, 0x235443),
         SessionStatus::Error => ("Error", "×", 0xefb3aa, 0x742c27),
         SessionStatus::Inactive => ("Inactive", "·", 0xc0c6c0, 0x3b4940),
         SessionStatus::Idle => ("Idle", "•", 0xc0c6c0, 0x3b4940),
         SessionStatus::Working => ("Working", "✱", 0x20332e, 0xe2f5ec),
+    };
+    StatusAppearance {
+        label,
+        glyph,
+        background,
+        ink,
     }
 }
 
@@ -353,7 +425,8 @@ pub(super) fn render(root: &Root, model: &Model, positions: &HashMap<Pane, NSPoi
         );
     } else if width >= 490.0 && height >= 220.0 {
         let left = ((width - GAP) / 2.0).floor();
-        let top = height - 82.0 - GAP;
+        let recent_height = recent_panel_height(height, model.snapshot.recent.len());
+        let top = height - recent_height - GAP;
         board.section_card(Section::Active, rect(0.0, 0.0, left, top));
         board.section_card(
             Section::Completed,
@@ -361,7 +434,7 @@ pub(super) fn render(root: &Root, model: &Model, positions: &HashMap<Pane, NSPoi
         );
         board.card(
             Pane::Recent,
-            rect(0.0, top + GAP, width, 82.0),
+            rect(0.0, top + GAP, width, recent_height),
             SAND,
             |board, doc, w| board.recent(doc, w),
         );
@@ -380,14 +453,34 @@ pub(super) fn render(root: &Root, model: &Model, positions: &HashMap<Pane, NSPoi
     board.output
 }
 
+fn recent_panel_height(board_height: f64, event_count: usize) -> f64 {
+    if event_count == 0 {
+        return RECENT_EMPTY_HEIGHT + 2.0 * CARD_SCROLL_INSET;
+    }
+    // Keep room above Recent for the section heading and two session rows.
+    let two_session_rows = SECTION_HEADER_HEIGHT
+        + 2.0 * (SESSION_ROW_HEIGHT + SESSION_ROW_GAP)
+        + 2.0 * CARD_SCROLL_INSET;
+    let two_recent_rows = RECENT_HEADER_HEIGHT + 2.0 * RECENT_ROW_HEIGHT + 2.0 * CARD_SCROLL_INSET;
+    if event_count >= 2 && board_height >= two_session_rows + GAP + two_recent_rows {
+        two_recent_rows
+    } else {
+        RECENT_HEADER_HEIGHT + RECENT_ROW_HEIGHT + 2.0 * CARD_SCROLL_INSET
+    }
+}
+
+fn configure_scroll(scroll: &NSScrollView) {
+    scroll.setDrawsBackground(false);
+    scroll.setHasVerticalScroller(true);
+    scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+    scroll.setAutohidesScrollers(true);
+    scroll.setLineScroll(28.0);
+}
+
 impl Board<'_> {
     fn scroller(&self, frame: NSRect) -> Retained<NSScrollView> {
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(self.root.mtm()), frame);
-        scroll.setDrawsBackground(false);
-        scroll.setHasVerticalScroller(true);
-        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
-        scroll.setAutohidesScrollers(true);
-        scroll.setLineScroll(28.0);
+        configure_scroll(&scroll);
         scroll
     }
 
@@ -417,7 +510,15 @@ impl Board<'_> {
         surface.backdrop(tone);
         self.root.addSubview(&surface);
         // A small top/bottom inset keeps the scroll content clear of the curved corners.
-        let scroll = self.scroller(rect(0.0, 3.0, frame.size.width, frame.size.height - 6.0));
+        let scroll = self.scroller(rect(
+            0.0,
+            CARD_SCROLL_INSET,
+            frame.size.width,
+            frame.size.height - 2.0 * CARD_SCROLL_INSET,
+        ));
+        if key == Pane::Recent {
+            scroll.setLineScroll(RECENT_ROW_HEIGHT);
+        }
         surface.addSubview(&scroll);
         let doc = Canvas::new(self.root.mtm(), NSRect::ZERO);
         let height = build(self, &doc, scroll.contentSize().width);
@@ -441,12 +542,26 @@ impl Board<'_> {
         cards: &[(Pane, u32)],
         selected: Option<&SessionSummary>,
     ) {
-        let scroll = self.scroller(frame);
+        let overview_scroll =
+            (key == Pane::StackedOverview).then(|| StackedScroll::new(self.root.mtm(), frame));
+        let scroll = if let Some(scroll) = &overview_scroll {
+            configure_scroll(scroll);
+            scroll.clone().into_super()
+        } else {
+            self.scroller(frame)
+        };
         self.root.addSubview(&scroll);
         let doc = Canvas::new(self.root.mtm(), NSRect::ZERO);
         let width = scroll.contentSize().width;
+        let available = frame.size.height - STACKED_SCROLL_CUE_HEIGHT;
+        let mut viewport = available;
         let mut y = 0.0;
         for (pane, tone) in cards {
+            // When a later heading would straddle the initial clip, start that
+            // card just below it where a scroll can reveal the whole heading.
+            if y > 0.0 && y < available && available < y + SECTION_HEADER_HEIGHT {
+                viewport = y;
+            }
             let surface = Canvas::new(self.root.mtm(), NSRect::ZERO);
             doc.addSubview(&surface);
             let height = match pane {
@@ -461,7 +576,31 @@ impl Board<'_> {
             surface.backdrop(*tone);
             y += height + GAP;
         }
-        self.set_scroll(key, scroll, &doc, y - GAP);
+        let document_height = y - GAP;
+        if let Some(overview_scroll) = overview_scroll.as_ref()
+            && document_height > frame.size.height
+            && viewport >= SECTION_HEADER_HEIGHT
+        {
+            scroll.setFrameSize(NSSize::new(frame.size.width, viewport));
+            let cue = text(
+                self.root,
+                "⌄  Scroll for more",
+                rect(
+                    0.0,
+                    frame.size.height - STACKED_SCROLL_CUE_HEIGHT,
+                    width,
+                    STACKED_SCROLL_CUE_HEIGHT,
+                ),
+                10.0,
+                false,
+                0xa9b6ae,
+            );
+            cue.setAlignment(NSTextAlignment::Center);
+            cue.setAccessibilityElement(false);
+            overview_scroll.ivars().replace(Some(cue));
+        }
+        self.set_scroll(key, scroll.clone(), &doc, document_height);
+        scroll.reflectScrolledClipView(&scroll.contentView());
     }
 
     fn button(
@@ -607,7 +746,7 @@ impl Board<'_> {
             );
         }
 
-        let mut y = 32.0;
+        let mut y = SECTION_HEADER_HEIGHT;
         if section == Section::Active {
             y = self.notice(doc, width, y);
         }
@@ -659,7 +798,7 @@ impl Board<'_> {
         let child = matches!(kind, Row::Child);
         let x = if child { PAD + 13.0 } else { PAD };
         let w = width - x - PAD;
-        let h = if child { 60.0 } else { 66.0 };
+        let h = SESSION_ROW_HEIGHT;
         doc.shape(rect(x, y, w, h), 8.0, INK, if child { 0.028 } else { 0.06 });
 
         let (title, description, subtitle, id, label, command, actions, expanded, timestamp) =
@@ -702,7 +841,7 @@ impl Board<'_> {
                         vec![RowAction {
                             title: if armed { "Confirm" } else { "⌫" },
                             label: format!("{verb} {n} inactive {} sessions", row.project),
-                            width: if armed { 53.0 } else { 25.0 },
+                            width: if armed { 53.0 } else { ROW_ICON_ACTION_WIDTH },
                             control: Control::new(
                                 format!("remove-{}", group_id.identifier()),
                                 Command::History(scope, targets),
@@ -711,7 +850,7 @@ impl Board<'_> {
                         }]
                     };
                     (
-                        format!("{}  ×{n}", row.project),
+                        format!("{} ×{n}", row.project),
                         status_count,
                         row.workspace.as_str(),
                         group_id.identifier(),
@@ -741,7 +880,7 @@ impl Board<'_> {
                             row.project,
                             focus_host(row)
                         ),
-                        width: 25.0,
+                        width: ROW_ICON_ACTION_WIDTH,
                         control: Control::new(
                             format!("focus:{target}"),
                             Command::Focus(target.clone()),
@@ -774,52 +913,93 @@ impl Board<'_> {
                 }
             };
 
-        let action_width: f64 = actions.iter().map(|action| action.width + 4.0).sum();
+        let action_width: f64 = actions
+            .iter()
+            .map(|action| action.width + ROW_ACTION_GAP)
+            .sum();
         let body_width = w - action_width - 7.0;
-        let (pill, glyph, pill_bg, pill_ink) = status(row);
-        let glyph_x = x + if expanded.is_some() { 19.0 } else { 7.0 };
+        let appearance = status_appearance(row.status);
+        let pill = appearance.label;
+        let glyph_x = x + if expanded.is_some() { 14.0 } else { 7.0 };
         if let Some(expanded) = expanded {
             self.print(
                 doc,
                 if expanded { "⌄" } else { "›" },
-                rect(x + 5.0, y + 21.0, 14.0, 20.0),
+                rect(x + 3.0, y + 21.0, 10.0, 20.0),
                 14.0,
                 true,
                 INK,
             );
         }
+        let text_room = x + body_width - glyph_x - STATUS_MARKER_SIZE - ROW_TEXT_GAP;
         let end = self.illustration(
             doc,
             row,
-            glyph_x,
-            y + (h - 23.0) / 2.0,
-            glyph,
-            pill_bg,
-            pill_ink,
-            !child && body_width > 176.0,
+            NSPoint::new(glyph_x, y + (h - STATUS_MARKER_SIZE) / 2.0),
+            &appearance,
+            !child && text_room >= PET_ADVANCE + MIN_ROW_TEXT_WITH_PET,
         );
-        let text_x = end + 6.0;
-        let text_width = x + body_width - text_x;
-        let badge_width = 11.0 + pill.len() as f64 * 5.8;
-        let show_pill = text_width >= badge_width + 48.0;
+        let text_x = end + ROW_TEXT_GAP;
+        let text_right = (x + body_width).floor();
+        let text_width = text_right - text_x;
+
+        let badge_label = native_label(doc.mtm(), pill, 9.0, true, appearance.ink);
+        badge_label.setAlignment(NSTextAlignment::Center);
+        let badge_text = badge_label
+            .cell()
+            .expect("AppKit status label cell")
+            .cellSize();
+        // AppKit adds cell insets after assigning the label a frame.
+        let badge_width = badge_text.width.ceil() + 4.0 + 2.0 * BADGE_SIDE_PADDING;
+        let title_label = native_label(doc.mtm(), &title, 12.0, true, INK);
+        let title_natural = title_label
+            .cell()
+            .expect("AppKit row title cell")
+            .cellSize();
+        let preferred_title_width = (title_natural.width.ceil() + 4.0).clamp(42.0, 64.0);
+        let minimum_for_alignment = badge_width + TITLE_BADGE_GAP + preferred_title_width;
+        let minimum_with_badge = badge_width + TITLE_BADGE_GAP + 42.0;
+        let icon_slots = if row.status == SessionStatus::Done {
+            2.0
+        } else {
+            1.0
+        };
+        let action_column = icon_slots * (ROW_ICON_ACTION_WIDTH + ROW_ACTION_GAP);
+        let aligned_right = (text_right - (action_column - action_width).max(0.0)).floor();
+        let badge_right = if aligned_right - text_x >= minimum_for_alignment {
+            aligned_right
+        } else {
+            text_right
+        };
+        let show_pill = badge_right - text_x >= minimum_with_badge;
         let title_width = if show_pill {
-            text_width - badge_width - 4.0
+            badge_right - text_x - badge_width - TITLE_BADGE_GAP
         } else {
             text_width
         };
-        self.print(
-            doc,
-            &title,
-            rect(text_x, y + 5.0, title_width, 17.0),
-            12.0,
-            true,
-            INK,
-        );
+        let heading = rect(text_x, y + 5.0, title_width, 17.0);
+        title_label.setFrame(heading);
+        title_label.setAccessibilityElement(false);
+        doc.addSubview(&title_label);
         if show_pill {
-            let badge = rect(text_x + title_width + 3.0, y + 7.0, badge_width, 14.0);
-            doc.shape(badge, 6.0, pill_bg, 1.0);
-            let field = self.print(doc, pill, badge, 9.0, true, pill_ink);
-            field.setAlignment(NSTextAlignment::Center);
+            let label_height = badge_text.height.ceil() + 2.0;
+            let badge_height = (label_height + 4.0).max(17.0);
+            let badge_x = badge_right - badge_width;
+            let badge_y = (heading.origin.y + (heading.size.height - badge_height) / 2.0).floor();
+            doc.shape(
+                rect(badge_x, badge_y, badge_width, badge_height),
+                badge_height / 2.0,
+                appearance.background,
+                1.0,
+            );
+            badge_label.setFrame(rect(
+                badge_x + BADGE_SIDE_PADDING,
+                badge_y + (badge_height - label_height) / 2.0,
+                badge_width - 2.0 * BADGE_SIDE_PADDING,
+                label_height,
+            ));
+            badge_label.setAccessibilityElement(false);
+            doc.addSubview(&badge_label);
         }
 
         // Keep the status readable at tighter widths by sharing the activity line.
@@ -831,7 +1011,7 @@ impl Board<'_> {
         self.print(
             doc,
             &description,
-            rect(text_x, y + 22.0, text_width, 15.0),
+            rect(text_x, y + 23.0, text_width, 15.0),
             11.0,
             false,
             INK,
@@ -839,7 +1019,7 @@ impl Board<'_> {
         self.print(
             doc,
             subtitle,
-            rect(text_x, y + 36.0, text_width, 13.0),
+            rect(text_x, y + 39.0, text_width, 13.0),
             9.5,
             false,
             MUTED,
@@ -849,7 +1029,7 @@ impl Board<'_> {
         self.print(
             doc,
             &meta,
-            rect(text_x, y + h - 15.0, text_width, 13.0),
+            rect(text_x, y + 53.0, text_width, 13.0),
             9.0,
             true,
             MUTED,
@@ -875,23 +1055,21 @@ impl Board<'_> {
                 &action.label,
                 action.control,
             );
-            right += action.width + 4.0;
+            right += action.width + ROW_ACTION_GAP;
         }
-        self.tasks(doc, width, y + h + 5.0, row, x + 7.0)
+        self.tasks(doc, width, y + h + SESSION_ROW_GAP, row, x + 7.0)
     }
 
     fn illustration(
         &self,
         doc: &Canvas,
         row: &SessionSummary,
-        x: f64,
-        y: f64,
-        glyph: &str,
-        background: u32,
-        ink: u32,
+        origin: NSPoint,
+        appearance: &StatusAppearance,
         show_pet: bool,
     ) -> f64 {
-        let pet_frame = rect(x, y - 4.0, 33.0, 31.0);
+        let NSPoint { x, y } = origin;
+        let pet_frame = rect(x, y - 4.0, PET_WIDTH, 31.0);
         let x = if show_pet
             && let Some(pet) = self
                 .model
@@ -902,15 +1080,22 @@ impl Board<'_> {
             pet.setFrame(pet_frame);
             pet.setAccessibilityElement(false);
             doc.addSubview(&pet);
-            x + 36.0
+            x + PET_ADVANCE
         } else {
             x
         };
-        let frame = rect(x, y, 23.0, 23.0);
-        doc.shape(frame, 11.5, background, 1.0);
-        self.print(doc, glyph, rect(x, y + 2.0, 23.0, 19.0), 14.0, true, ink)
-            .setAlignment(NSTextAlignment::Center);
-        x + 23.0
+        let frame = rect(x, y, STATUS_MARKER_SIZE, STATUS_MARKER_SIZE);
+        doc.shape(frame, STATUS_MARKER_SIZE / 2.0, appearance.background, 1.0);
+        self.print(
+            doc,
+            appearance.glyph,
+            rect(x, y + 2.0, 23.0, 19.0),
+            14.0,
+            true,
+            appearance.ink,
+        )
+        .setAlignment(NSTextAlignment::Center);
+        x + STATUS_MARKER_SIZE
     }
 
     fn print(
@@ -1048,9 +1233,9 @@ impl Board<'_> {
                 false,
                 MUTED,
             );
-            return 62.0;
+            return RECENT_EMPTY_HEIGHT;
         }
-        let mut y = 31.0;
+        let mut y = RECENT_HEADER_HEIGHT;
         for event in events {
             let activity = event_activity(event);
             let label = format!(
@@ -1074,15 +1259,15 @@ impl Board<'_> {
             text(
                 doc,
                 detail,
-                rect(PAD, y + 15.0, width - 2.0 * PAD, 15.0),
+                rect(PAD, y + 17.0, width - 2.0 * PAD, 15.0),
                 10.0,
                 false,
                 MUTED,
             );
             doc.shape(rect(PAD, y + 33.0, width - 2.0 * PAD, 1.0), 0.0, INK, 0.12);
-            y += 37.0;
+            y += RECENT_ROW_HEIGHT;
         }
-        y + 4.0
+        y
     }
 
     fn detail(&mut self, doc: &Canvas, width: f64, viewport: f64, row: &SessionSummary) -> f64 {
@@ -1096,15 +1281,12 @@ impl Board<'_> {
             Control::new("back-to-sessions", Command::Back),
         );
         let mut y = 41.0;
-        let (pill, glyph, background, ink) = status(row);
+        let appearance = status_appearance(row.status);
         let x = self.illustration(
             doc,
             row,
-            PAD,
-            y + 10.0,
-            glyph,
-            background,
-            ink,
+            NSPoint::new(PAD, y + 10.0),
+            &appearance,
             width >= 230.0,
         ) + 10.0;
         let w = width - x - PAD;
@@ -1133,7 +1315,7 @@ impl Board<'_> {
         let kicker = match row.status {
             SessionStatus::Working => "Current activity",
             SessionStatus::Done => "Completed",
-            _ => pill,
+            _ => appearance.label,
         };
         text(
             doc,
@@ -1351,7 +1533,7 @@ impl RowAction {
         Self {
             title: "×",
             label,
-            width: 25.0,
+            width: ROW_ICON_ACTION_WIDTH,
             control: Control::new(id, Command::History(scope, targets)),
         }
     }

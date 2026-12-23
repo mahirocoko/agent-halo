@@ -13,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAccessibility, NSBezierPath, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
-    NSScrollView, NSTextAlignment, NSTextField, NSView,
+    NSLineBreakMode, NSScrollView, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use views::{Canvas, attach, clear, color, label, rect, round_rect};
@@ -22,6 +22,8 @@ const BOARD_INSET: f64 = 12.0;
 const NAV_HEIGHT: f64 = 32.0;
 const NAV_GAP: f64 = 8.0;
 const BOARD_SCROLL_INSET: f64 = 15.0;
+/// Combined width for the two collapsed activity labels beside the camera area.
+pub const AMBIENT_WINGS_WIDTH: f64 = 216.0;
 
 #[derive(Clone, Copy)]
 pub struct Layout {
@@ -156,6 +158,10 @@ impl ShellView {
         );
         ambient_left.setAccessibilityElement(false);
         ambient_right.setAccessibilityElement(false);
+        for field in [&ambient_left, &ambient_right] {
+            field.setMaximumNumberOfLines(1);
+            field.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        }
         attach(&root, &notch_button);
 
         let brand = label(
@@ -413,6 +419,9 @@ impl ShellView {
         let size = layout.size;
         let surface = self.surface.get();
         let (background, _, signal) = surface.palette();
+        let route = self.routes.borrow()[surface.index()].clone();
+        let custom = route.is_some();
+        let setup = surface == Surface::Setup;
         let width = size.width;
         let height = size.height;
         let nav_y = layout.camera.height + 2.0;
@@ -426,6 +435,7 @@ impl ShellView {
         let drawing_expanded = layout.expanded || layout.reveal > 0.0;
         let chrome_visible = drawing_expanded && layout.reveal > 0.45 && height > board_y;
         let chrome_alpha = ((layout.reveal - 0.45) / 0.55).clamp(0.0, 1.0);
+        let (shoulder, corner) = notch_curves(size);
         let ambient = self.ambient.borrow();
         let tone = ambient.as_ref().map(|ambient| ambient.tone.light_signal());
         self.root.paint(Box::new(move |bounds| {
@@ -440,18 +450,20 @@ impl ShellView {
                 }
                 return;
             }
-            round_rect(
-                rect(
-                    BOARD_INSET,
-                    board_y,
-                    width - 2.0 * BOARD_INSET,
-                    height - board_y - BOARD_INSET,
-                ),
-                18.0,
-                background,
-                chrome_alpha,
-            );
-            for x in tool_buttons {
+            if setup || !custom {
+                round_rect(
+                    rect(
+                        BOARD_INSET,
+                        board_y,
+                        width - 2.0 * BOARD_INSET,
+                        height - board_y - BOARD_INSET,
+                    ),
+                    16.0,
+                    background,
+                    chrome_alpha,
+                );
+            }
+            for x in tool_buttons.into_iter().skip(usize::from(setup)) {
                 round_rect(
                     rect(x - 12.0, nav_y + 4.0, 24.0, 24.0),
                     12.0,
@@ -489,28 +501,26 @@ impl ShellView {
             },
             |ambient| &ambient.secondary,
         );
-        let (left, right, usable_wing) = if ambient.is_none() && !layout.hardware_notch {
-            ("", right, width)
-        } else {
-            (left, right, wing)
-        };
+        // The bottom curve reaches its full inset below the text baseline.
+        // Contain the whole line within the narrowest part of the silhouette.
+        let edge = shoulder + corner;
+        let label_y = height / 2.0 - 7.0;
         self.ambient_left.setStringValue(&NSString::from_str(left));
         self.ambient_right
             .setStringValue(&NSString::from_str(right));
         self.ambient_left
-            .setFrame(rect(4.0, height / 2.0 - 7.0, wing - 18.0, 15.0));
+            .setFrame(rect(edge, label_y, wing - edge - 15.0, 15.0));
         self.ambient_right
             .setFrame(if ambient.is_none() && !layout.hardware_notch {
                 self.ambient_right.setAlignment(NSTextAlignment::Center);
-                rect(0.0, height / 2.0 - 7.0, usable_wing, 15.0)
+                rect(edge, label_y, width - 2.0 * edge, 15.0)
             } else {
                 self.ambient_right.setAlignment(NSTextAlignment::Left);
-                rect(width - wing + 7.0, height / 2.0 - 7.0, wing - 12.0, 15.0)
+                rect(width - wing + 7.0, label_y, wing - edge - 7.0, 15.0)
             });
         self.ambient_left.setHidden(drawing_expanded);
         self.ambient_right.setHidden(drawing_expanded);
 
-        let setup = surface == Surface::Setup;
         self.back.setHidden(!chrome_visible || !setup);
         self.back.setAlphaValue(chrome_alpha);
         self.back
@@ -546,8 +556,6 @@ impl ShellView {
             .setFrame(rect(first_x + 6.0 * action_size, nav_y, action_size, 31.0));
         self.close.setHidden(!chrome_visible);
         self.close.setAlphaValue(chrome_alpha);
-        let route = self.routes.borrow()[surface.index()].clone();
-        let custom = route.is_some();
         if layout.expanded && chrome_visible && layout.settled {
             if let Some(route) = route {
                 self.mount(
@@ -721,10 +729,16 @@ impl ShellView {
     }
 }
 
+fn notch_curves(size: NSSize) -> (f64, f64) {
+    (
+        10.0_f64.min(size.height * 0.44).min(size.width / 4.0),
+        20.0_f64.min(size.height * 0.53).min(size.width / 4.0),
+    )
+}
+
 fn draw_notch(bounds: NSRect, camera: NSSize, reveal: f64) {
     let (w, h) = (bounds.size.width, bounds.size.height);
-    let shoulder = 10.0_f64.min(h * 0.44).min(w / 4.0);
-    let corner = 20.0_f64.min(h * 0.53).min(w / 4.0);
+    let (shoulder, corner) = notch_curves(bounds.size);
     let path = NSBezierPath::bezierPath();
     let p = NSPoint::new;
     let inset = ((w - camera.width) / 2.0 * reveal).max(0.0);

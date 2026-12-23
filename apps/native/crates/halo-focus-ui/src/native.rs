@@ -24,12 +24,16 @@ pub(crate) const LAVENDER: u32 = 0xb59ae0;
 pub(crate) const MINT: u32 = 0x98bca2;
 pub(crate) const SAND: u32 = 0xd3bf85;
 pub(crate) const CARD_INSET: f64 = 10.0;
+pub(crate) const ACCENT: u32 = 0x111111;
+pub(crate) const ACCENT_INK: u32 = 0xffffff;
 const BUTTON_INK: u32 = 0x090910;
+const DISABLED_BUTTON_INK: u32 = 0x433d4a;
+const CARD_RADIUS: f64 = 16.0;
 
 pub(crate) type Callback = Rc<dyn Fn(crate::FocusIntent)>;
 
 pub(crate) struct Paint {
-    fill: Option<u32>,
+    fill: Option<(u32, f64)>,
     radius: f64,
     fraction: Cell<Option<f64>>,
 }
@@ -49,8 +53,8 @@ define_class!(
         fn draw_rect(&self, _dirty: NSRect) {
             let bounds = self.bounds();
             let paint = self.ivars();
-            if let Some(fill) = paint.fill {
-                round_rect(bounds, paint.radius, fill, 1.0);
+            if let Some((fill, opacity)) = paint.fill {
+                round_rect(bounds, paint.radius, fill, opacity);
             }
             if let Some(fraction) = paint.fraction.get() {
                 round_rect(bounds, paint.radius, INK, 0.15);
@@ -65,6 +69,10 @@ define_class!(
 
 impl Canvas {
     pub(crate) fn new(mtm: MainThreadMarker, fill: Option<u32>, radius: f64) -> Retained<Self> {
+        Self::with_fill(mtm, fill.map(|rgb| (rgb, 1.0)), radius)
+    }
+
+    fn with_fill(mtm: MainThreadMarker, fill: Option<(u32, f64)>, radius: f64) -> Retained<Self> {
         let view = Self::alloc(mtm).set_ivars(Paint {
             fill,
             radius,
@@ -79,6 +87,13 @@ impl Canvas {
             self.setNeedsDisplay(true);
         }
     }
+}
+
+pub(crate) fn separator(parent: &NSView) -> Retained<Canvas> {
+    let line = Canvas::with_fill(parent.mtm(), Some((ACCENT, 0.18)), 0.0);
+    line.setAccessibilityElement(false);
+    parent.addSubview(&line);
+    line
 }
 
 pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
@@ -108,35 +123,92 @@ define_class!(
     struct FocusButtonCell;
 
     impl FocusButtonCell {
+        #[unsafe(method(drawBezelWithFrame:inView:))]
+        fn draw_bezel(&self, frame: NSRect, view: &NSView) {
+            let style = button_style(view);
+            if self.isEnabled() && style == ButtonStyle::Secondary {
+                // SAFETY: Keep AppKit's native secondary and pressed bezels.
+                return unsafe { msg_send![super(self), drawBezelWithFrame: frame, inView: view] };
+            }
+            let height = (frame.size.height - 2.0).clamp(0.0, 24.0);
+            let bezel = rect(
+                frame.origin.x, frame.origin.y + (frame.size.height - height) / 2.0,
+                frame.size.width, height,
+            );
+            if !self.isEnabled() {
+                round_rect(bezel, 6.0, ACCENT_INK, 0.12);
+                return;
+            }
+            let fill = if self.isHighlighted() { 0x000000 } else { ACCENT };
+            round_rect(bezel, 6.0, fill, 1.0);
+            if style == ButtonStyle::Confirm {
+                let inner = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                    rect(bezel.origin.x + 2.5, bezel.origin.y + 2.5, bezel.size.width - 5.0, height - 5.0),
+                    4.0, 4.0,
+                );
+                color(ACCENT_INK, 1.0).setStroke();
+                inner.setLineWidth(1.0);
+                inner.stroke();
+            }
+        }
+
         #[unsafe(method(drawTitle:withFrame:inView:))]
         fn draw_title(&self, title: &NSAttributedString, frame: NSRect, view: &NSView) -> NSRect {
-            // Aqua can pick white for a translucent tinted bezel over our light cards.
-            let enabled_title = self.isEnabled().then(|| {
-                let title = NSMutableAttributedString::initWithAttributedString(
-                    NSMutableAttributedString::alloc(), title,
+            // Disabled titles stay legible without using the active ink or bezel.
+            let ink = match (self.isEnabled(), button_style(view)) {
+                (false, _) => DISABLED_BUTTON_INK,
+                (true, ButtonStyle::Secondary) => BUTTON_INK,
+                (true, ButtonStyle::Primary | ButtonStyle::Confirm) => ACCENT_INK,
+            };
+            let title = NSMutableAttributedString::initWithAttributedString(
+                NSMutableAttributedString::alloc(), title,
+            );
+            // SAFETY: The foreground attribute holds an NSColor and the range spans the title.
+            unsafe {
+                title.addAttribute_value_range(
+                    NSForegroundColorAttributeName,
+                    &color(ink, 1.0),
+                    NSRange::new(0, title.length()),
                 );
-                // SAFETY: The foreground attribute holds an NSColor and the range spans the title.
-                unsafe {
-                    title.addAttribute_value_range(
-                        NSForegroundColorAttributeName,
-                        &color(BUTTON_INK, 1.0),
-                        NSRange::new(0, title.length()),
-                    );
-                }
-                title
-            });
-            let title = enabled_title.as_deref().map_or(title, |value| &**value);
+            }
+            let title: &NSAttributedString = &title;
             // SAFETY: Keep AppKit's title placement, typography, and native bezel drawing.
             unsafe { msg_send![super(self), drawTitle: title, withFrame: frame, inView: view] }
         }
     }
 );
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ButtonStyle {
+    Secondary,
+    Primary,
+    Confirm,
+}
+
+struct ButtonState {
+    action: Box<dyn Fn()>,
+    style: Cell<ButtonStyle>,
+}
+
+fn button_style(view: &NSView) -> ButtonStyle {
+    view.downcast_ref::<ActionButton>()
+        .map_or(ButtonStyle::Secondary, |button| button.ivars().style.get())
+}
+
+fn set_button_style(button: &NSButton, style: ButtonStyle) {
+    let custom = button
+        .downcast_ref::<ActionButton>()
+        .expect("Focus action button");
+    if custom.ivars().style.replace(style) != style {
+        NSView::setNeedsDisplay(button, true);
+    }
+}
+
 define_class!(
     #[unsafe(super(NSButton, NSControl, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AgentHaloFocusButton"]
-    #[ivars = Box<dyn Fn()>]
+    #[ivars = ButtonState]
     struct ActionButton;
 
     impl ActionButton {
@@ -146,7 +218,7 @@ define_class!(
         #[unsafe(method(invoke:))]
         fn invoke(&self, _sender: Option<&objc2::runtime::AnyObject>) {
             if self.isEnabled() {
-                (self.ivars())();
+                (self.ivars().action)();
             }
         }
 
@@ -164,7 +236,10 @@ pub(crate) fn button(
     title: &str,
     action: impl Fn() + 'static,
 ) -> Retained<NSButton> {
-    let button = ActionButton::alloc(parent.mtm()).set_ivars(Box::new(action));
+    let button = ActionButton::alloc(parent.mtm()).set_ivars(ButtonState {
+        action: Box::new(action),
+        style: Cell::new(ButtonStyle::Secondary),
+    });
     // SAFETY: NSButton initializer and a selector implemented by the retained self-target.
     let button: Retained<ActionButton> = unsafe {
         let button: Retained<ActionButton> = msg_send![super(button), initWithFrame: NSRect::ZERO];
@@ -295,14 +370,21 @@ pub(crate) fn heading(parent: &NSView, title: &str) -> Retained<NSTextField> {
 }
 
 pub(crate) fn destructive(button: &NSButton, armed: bool) {
-    button.setBezelColor(armed.then(|| color(DANGER, 0.16)).as_deref());
+    set_button_style(
+        button,
+        if armed {
+            ButtonStyle::Confirm
+        } else {
+            ButtonStyle::Secondary
+        },
+    );
 }
 
 pub(crate) fn primary(button: &NSButton) {
+    set_button_style(button, ButtonStyle::Primary);
     // SAFETY: AppKit's font weight is a process-lifetime constant.
     let weight = unsafe { NSFontWeightSemibold };
     button.setFont(Some(&NSFont::systemFontOfSize_weight(11.0, weight)));
-    button.setBezelColor(Some(&color(INK, 0.18)));
 }
 
 pub(crate) fn scroll(mtm: MainThreadMarker, document: &NSView) -> Retained<NSScrollView> {
@@ -360,7 +442,7 @@ pub(crate) struct Card {
 
 impl Card {
     pub(crate) fn new(mtm: MainThreadMarker, title: &str, fill: u32) -> Self {
-        let backdrop = Canvas::new(mtm, Some(fill), 13.0);
+        let backdrop = Canvas::new(mtm, Some(fill), CARD_RADIUS);
         let body = Canvas::new(mtm, None, 0.0);
         accessibility_group(&body, title);
         let scroll = scroll(mtm, &body);

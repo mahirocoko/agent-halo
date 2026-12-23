@@ -12,9 +12,11 @@ use objc2_app_kit::{NSAccessibility, NSButton, NSControl, NSTextField};
 use objc2_foundation::NSString;
 
 use crate::FocusIntent;
+use crate::chrome::StatusBadge;
 use crate::native::{
     Callback, Canvas, Card, INK, MINT, MUTED, accessibility_group, aligned_label, button, caption,
-    clock, destructive, fit_clock, heading, label, note, place_note, primary, rect, value,
+    clock, destructive, fit_clock, heading, label, note, place_note, primary, rect, separator,
+    value,
 };
 
 fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
@@ -64,12 +66,13 @@ struct HistoryGroup {
 pub(crate) struct StopwatchCard {
     pub(crate) card: Card,
     title: Retained<NSTextField>,
-    status: Retained<NSTextField>,
+    status: StatusBadge,
     elapsed: Retained<NSTextField>,
     start: Retained<NSButton>,
     finish: Retained<NSButton>,
     discard: Retained<NSButton>,
     history_title: Retained<NSTextField>,
+    history_separators: [Retained<Canvas>; 2],
     clear: Retained<NSButton>,
     empty: Retained<NSTextField>,
     groups: RefCell<Vec<HistoryGroup>>,
@@ -87,7 +90,7 @@ impl StopwatchCard {
             let card = Card::new(mtm, "Stopwatch", MINT);
             let parent = &card.body;
             let title = heading(parent, "Stopwatch");
-            let status = aligned_label(parent, 10.0, true);
+            let status = StatusBadge::new(parent, "focus-stopwatch-status");
             let elapsed = clock(parent, "focus-stopwatch-elapsed");
             elapsed.setAccessibilityLabel(Some(&NSString::from_str("Stopwatch elapsed time")));
             let start = button(parent, "focus-stopwatch-start", "Start", {
@@ -121,6 +124,7 @@ impl StopwatchCard {
                 }
             });
             let history_title = label(parent, "History", 11.0, true, INK);
+            let history_separators = std::array::from_fn(|_| separator(parent));
             let clear = button(parent, "focus-stopwatch-clear", "Clear history", {
                 let owner = owner.clone();
                 move || {
@@ -147,6 +151,7 @@ impl StopwatchCard {
                 finish,
                 discard,
                 history_title,
+                history_separators,
                 clear,
                 empty,
                 groups: RefCell::default(),
@@ -194,10 +199,10 @@ impl StopwatchCard {
 
     pub(crate) fn update(&self, controller: &FocusController, now: u64) -> bool {
         let timer = controller.stopwatch();
-        let (action, status) = match timer.status {
-            TimerStatus::Idle => ("Start", "Ready"),
-            TimerStatus::Running => ("Pause", "Running"),
-            TimerStatus::Paused => ("Resume", "Paused"),
+        let action = match timer.status {
+            TimerStatus::Idle => "Start",
+            TimerStatus::Running => "Pause",
+            TimerStatus::Paused => "Resume",
         };
         caption(&self.start, action, action);
         self.start.setEnabled(true);
@@ -205,7 +210,7 @@ impl StopwatchCard {
         self.discard.setEnabled(timer.status != TimerStatus::Idle);
         let status_changed = self.timer_status.replace(timer.status) != timer.status;
         self.arm_discard(self.discard_armed.get() && !status_changed);
-        value(&self.status, status);
+        let badge_changed = self.status.update(timer.status, None);
         value(&self.elapsed, &timer.elapsed_label_at(now));
         fit_clock(&self.elapsed, self.elapsed.frame().size.width);
 
@@ -224,7 +229,7 @@ impl StopwatchCard {
         if history_changed || calendar_changed {
             self.replace_groups(history, calendar.map(|(date, _)| date));
         }
-        history_changed || calendar_changed
+        history_changed || calendar_changed || badge_changed
     }
 
     fn replace_groups(&self, history: &[StopwatchHistoryEntry], today: Option<NaiveDate>) {
@@ -265,10 +270,10 @@ impl StopwatchCard {
     pub(crate) fn layout(&self, width: f64) -> f64 {
         self.title.setFrame(rect(0.0, 7.0, width, 20.0));
         if width >= 145.0 {
-            self.title.setFrame(rect(0.0, 7.0, width - 59.0, 20.0));
-            self.status.setFrame(rect(width - 59.0, 9.0, 59.0, 17.0));
+            let badge_x = self.status.place(width, 7.0, 59.0);
+            self.title.setFrame(rect(0.0, 7.0, badge_x - 4.0, 20.0));
         } else {
-            self.status.setFrame(rect(0.0, 30.0, width, 17.0));
+            self.status.place(width, 27.0, width);
         }
         self.elapsed.setFrame(rect(0.0, 45.0, width, 43.0));
         fit_clock(&self.elapsed, width);
@@ -284,6 +289,7 @@ impl StopwatchCard {
             .setFrame(rect(discard_x, discard_y, 102.0, 26.0));
 
         let heading_y = discard_y + 37.0;
+        self.history_separators[0].setFrame(rect(0.0, heading_y - 7.0, width, 1.0));
         self.history_title
             .setFrame(rect(0.0, heading_y, width, 19.0));
         let clear_y = if width >= 152.0 {
@@ -300,6 +306,7 @@ impl StopwatchCard {
         self.clear
             .setFrame(rect(clear_x, clear_y, clear_width, 24.0));
         let mut y = clear_y + 28.0;
+        self.history_separators[1].setFrame(rect(0.0, y - 2.0, width, 1.0));
         y = place_note(&self.empty, width, y);
 
         for group in &*self.groups.borrow() {

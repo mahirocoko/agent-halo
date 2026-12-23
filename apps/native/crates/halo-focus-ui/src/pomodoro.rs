@@ -7,14 +7,17 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityProgressIndicatorRole, NSButton, NSControl,
-    NSControlTextEditingDelegate, NSEvent, NSTextField, NSTextFieldDelegate, NSView,
+    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold, NSLineBreakMode,
+    NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_foundation::{NSNotification, NSNumber, NSString};
 
 use crate::FocusIntent;
+use crate::chrome::{ErrorNotice, StatusBadge};
 use crate::native::{
     Callback, Canvas, Card, DANGER, INK, LAVENDER, MUTED, aligned_label, button, caption, clock,
-    color, destructive, fit_clock, heading, label, note, place_note, primary, rect, value,
+    color, destructive, fit_clock, heading, label, note, place_note, primary, rect, separator,
+    value,
 };
 
 pub(crate) type SettingsRelayout = Rc<dyn Fn(Option<&NSView>)>;
@@ -124,8 +127,16 @@ struct SettingField {
 
 impl SettingField {
     fn new(parent: &NSView, spec: FieldSpec, observer: &EditObserver) -> Self {
-        let name = label(parent, spec.title, 10.0, true, INK);
+        let name =
+            NSTextField::wrappingLabelWithString(&NSString::from_str(spec.title), parent.mtm());
+        // SAFETY: AppKit's font weights are process-lifetime constants.
+        name.setFont(Some(&NSFont::systemFontOfSize_weight(10.0, unsafe {
+            NSFontWeightSemibold
+        })));
+        name.setTextColor(Some(&color(INK, 1.0)));
+        name.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
         name.setAccessibilityElement(false);
+        parent.addSubview(&name);
         // SAFETY: NSTextField's designated NSView initializer.
         let input: Retained<InputField> = unsafe {
             msg_send![InputField::alloc(parent.mtm()), initWithFrame: objc2_foundation::NSRect::ZERO]
@@ -143,7 +154,7 @@ impl SettingField {
         unit.setAccessibilityElement(false);
         let error = note(parent);
         error.setTextColor(Some(&color(DANGER, 1.0)));
-        error.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(9.5)));
+        error.setFont(Some(&NSFont::systemFontOfSize(9.5)));
         Self {
             spec,
             name,
@@ -180,18 +191,28 @@ impl SettingField {
         self.input.setStringValue(&new_value);
     }
 
-    fn layout(&self, x: f64, y: f64, width: f64) {
-        self.name.setFrame(rect(x, y, width, 15.0));
+    fn caption_height(&self, width: f64) -> f64 {
+        self.name.cell().map_or(15.0, |cell| {
+            cell.cellSizeForBounds(rect(0.0, 0.0, width, 1_000.0))
+                .height
+                .ceil()
+                .max(15.0)
+        })
+    }
+
+    fn layout(&self, x: f64, y: f64, width: f64, caption_height: f64, row_caption_height: f64) {
+        self.name.setFrame(rect(x, y, width, caption_height));
+        let y = y + row_caption_height;
         let unit_width = self.unit.cell().map_or(0.0, |cell| cell.cellSize().width);
         let input_width = (width - unit_width - 5.0).clamp(29.0, 46.0);
-        self.input.setFrame(rect(x, y + 15.0, input_width, 21.0));
+        self.input.setFrame(rect(x, y, input_width, 21.0));
         self.unit.setFrame(rect(
             x + input_width + 3.0,
-            y + 18.0,
+            y + 3.0,
             width - input_width - 3.0,
             16.0,
         ));
-        self.error.setFrame(rect(x, y + 38.0, width, 24.0));
+        self.error.setFrame(rect(x, y + 23.0, width, 24.0));
     }
 }
 
@@ -287,14 +308,24 @@ impl Settings {
         }
         let columns = if width >= 370.0 { 4 } else { 2 };
         let field_width = (width - 7.0 * (columns - 1) as f64) / columns as f64;
-        for (index, field) in self.fields.iter().enumerate() {
-            field.layout(
-                (index % columns) as f64 * (field_width + 7.0),
-                (index / columns) as f64 * 61.0,
-                field_width,
-            );
+        let heights = self
+            .fields
+            .each_ref()
+            .map(|field| field.caption_height(field_width));
+        let mut after_fields = 0.0;
+        for (row, heights) in self.fields.chunks(columns).zip(heights.chunks(columns)) {
+            let row_caption_height = heights.iter().copied().fold(0.0, f64::max);
+            for (column, (field, &caption_height)) in row.iter().zip(heights).enumerate() {
+                field.layout(
+                    column as f64 * (field_width + 7.0),
+                    after_fields,
+                    field_width,
+                    caption_height,
+                    row_caption_height,
+                );
+            }
+            after_fields += row_caption_height + 46.0;
         }
-        let after_fields = (4 / columns) as f64 * 61.0;
         let buttons_y = place_note(&self.note, width, after_fields) + 3.0;
         self.defaults.setFrame(rect(0.0, buttons_y, 70.0, 26.0));
         self.apply.setFrame(rect(75.0, buttons_y, 56.0, 26.0));
@@ -308,7 +339,7 @@ pub(crate) struct PomodoroCard {
     pub(crate) card: Card,
     title: Retained<NSTextField>,
     phase: Retained<NSTextField>,
-    status: Retained<NSTextField>,
+    status: StatusBadge,
     countdown: Retained<NSTextField>,
     next: Retained<NSTextField>,
     progress: Retained<Canvas>,
@@ -318,12 +349,13 @@ pub(crate) struct PomodoroCard {
     skip: Retained<NSButton>,
     reset: Retained<NSButton>,
     cycle: Retained<NSTextField>,
+    separators: [Retained<Canvas>; 3],
     dots: [Retained<Canvas>; 12],
     cycle_total: Retained<NSTextField>,
     settings_toggle: Retained<NSButton>,
     summary: Retained<NSTextField>,
     settings: Settings,
-    notification: Retained<NSTextField>,
+    notification: ErrorNotice,
     timer_status: Cell<TimerStatus>,
     phase_id: Cell<PomodoroPhase>,
     reset_armed: Cell<bool>,
@@ -343,7 +375,7 @@ impl PomodoroCard {
             let parent = &card.body;
             let title = heading(parent, "Pomodoro");
             let phase = label(parent, "", 12.0, true, INK);
-            let status = aligned_label(parent, 10.0, true);
+            let status = StatusBadge::new(parent, "focus-pomodoro-status");
             let countdown = clock(parent, "focus-pomodoro-countdown");
             let next = label(parent, "", 10.0, false, MUTED);
             let progress = Canvas::new(mtm, None, 3.0);
@@ -396,6 +428,7 @@ impl PomodoroCard {
                 }
             });
             let cycle = label(parent, "Focus cycle", 11.0, true, INK);
+            let separators = std::array::from_fn(|_| separator(parent));
             let dots = std::array::from_fn(|_| {
                 let dot = Canvas::new(mtm, None, 3.0);
                 dot.setAccessibilityElement(false);
@@ -415,8 +448,7 @@ impl PomodoroCard {
             settings_toggle.setAccessibilityExpanded(false);
             let summary = label(parent, "", 10.0, false, MUTED);
             let settings = Settings::new(parent, owner);
-            let notification = note(parent);
-            notification.setHidden(true);
+            let notification = ErrorNotice::new(parent);
             for control in [&start, &restart, &skip, &reset, &settings_toggle] {
                 control.setEnabled(false);
             }
@@ -434,6 +466,7 @@ impl PomodoroCard {
                 skip,
                 reset,
                 cycle,
+                separators,
                 dots,
                 cycle_total,
                 settings_toggle,
@@ -508,18 +541,16 @@ impl PomodoroCard {
         } else {
             self.arm_reset(self.reset_armed.get());
         }
-        let (start_label, status) = match timer.status {
-            TimerStatus::Running => ("Pause", "Running".to_owned()),
-            TimerStatus::Paused => ("Resume", "Paused".to_owned()),
-            TimerStatus::Idle if timer.completion_visible_at(now) => {
-                let completed = timer
-                    .last_completion
-                    .as_ref()
-                    .map_or(timer.phase, |entry| entry.completed_phase);
-                ("Start", format!("{} complete", completed.label()))
-            }
-            TimerStatus::Idle => ("Start", "Ready".to_owned()),
+        let start_label = match timer.status {
+            TimerStatus::Running => "Pause",
+            TimerStatus::Paused => "Resume",
+            TimerStatus::Idle => "Start",
         };
+        let completion = timer
+            .last_completion
+            .as_ref()
+            .filter(|_| timer.completion_visible_at(now))
+            .map(|entry| format!("{} complete", entry.completed_phase.label()));
         caption(&self.start, start_label, start_label);
         self.start.setEnabled(true);
         self.restart.setEnabled(!fresh);
@@ -527,7 +558,7 @@ impl PomodoroCard {
         self.reset.setEnabled(reset_available);
         self.settings_toggle.setEnabled(true);
         value(&self.phase, timer.phase.label());
-        value(&self.status, &status);
+        let badge_changed = self.status.update(timer.status, completion.as_deref());
         let countdown = timer.countdown_at(now);
         value(&self.countdown, &countdown);
         fit_clock(&self.countdown, self.countdown.frame().size.width);
@@ -587,21 +618,14 @@ impl PomodoroCard {
                 "Current timer keeps its duration"
             },
         );
-        let feedback = controller.notification_error();
-        let feedback_changed =
-            self.notification.stringValue() != NSString::from_str(feedback.unwrap_or(""));
-        value(&self.notification, feedback.unwrap_or(""));
-        self.notification.setHidden(feedback.is_none());
-        status_changed || feedback_changed
+        let feedback_changed = self.notification.update(controller.notification_error());
+        status_changed || badge_changed || feedback_changed
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
         self.title.setFrame(rect(0.0, 7.0, width, 20.0));
-        let status_width = (width * 0.62).min(125.0);
-        self.phase
-            .setFrame(rect(0.0, 29.0, width - status_width, 17.0));
-        self.status
-            .setFrame(rect(width - status_width, 29.0, status_width, 17.0));
+        let badge_x = self.status.place(width, 27.0, (width * 0.67).min(125.0));
+        self.phase.setFrame(rect(0.0, 29.0, badge_x - 4.0, 17.0));
         self.countdown.setFrame(rect(0.0, 45.0, width, 43.0));
         fit_clock(&self.countdown, width);
         self.next.setFrame(rect(0.0, 88.0, width, 16.0));
@@ -622,6 +646,8 @@ impl PomodoroCard {
         self.reset
             .setFrame(rect(reset_x, reset_y, reset_width, 26.0));
         let y = reset_y + 35.0;
+        self.separators[0].setFrame(rect(0.0, y - 4.0, width, 1.0));
+        self.separators[1].setFrame(rect(0.0, y + 29.0, width, 1.0));
         self.cycle.setFrame(rect(0.0, y, width - 52.0, 16.0));
         self.cycle_total.setFrame(rect(width - 52.0, y, 52.0, 16.0));
         for (index, dot) in self.dots.iter().enumerate() {
@@ -637,8 +663,9 @@ impl PomodoroCard {
             self.summary.setFrame(rect(0.0, y + 60.0, width, 17.0));
             y + 81.0
         };
+        self.separators[2].setFrame(rect(0.0, summary_y - 3.0, width, 1.0));
         let after_settings = self.settings.layout(width, summary_y);
-        place_note(&self.notification, width, after_settings + 3.0) + 4.0
+        self.notification.layout(width, after_settings + 4.0) + 4.0
     }
 
     pub(crate) fn controls(&self) -> impl Iterator<Item = &NSControl> {

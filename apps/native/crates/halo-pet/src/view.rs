@@ -2,12 +2,20 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSButton, NSColor, NSControl, NSEvent, NSFont, NSResponder,
-    NSTextAlignment, NSTextField, NSView,
+use objc2::runtime::AnyClass;
+use objc2::{
+    AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class,
+    msg_send, sel,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_app_kit::{
+    NSAccessibility, NSBezierPath, NSButton, NSButtonCell, NSCellImagePosition, NSColor, NSControl,
+    NSEvent, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeight, NSFontWeightMedium,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage, NSImageSymbolConfiguration,
+    NSResponder, NSTextAlignment, NSTextField, NSView,
+};
+use objc2_foundation::{
+    NSMutableAttributedString, NSObject, NSPoint, NSRange, NSRect, NSSize, NSString,
+};
 
 use crate::{
     AssetError, BreakPhase, Exercise, Intent, IntentRequest, Purpose, Snapshot, SpriteRenderer,
@@ -25,6 +33,12 @@ pub enum PetViewEvent {
 }
 
 type Callback = Rc<dyn Fn(PetViewEvent)>;
+
+const PANEL_INK: u32 = 0xf6f6f4;
+const SECONDARY_INK: u32 = 0xc6ced4;
+const ACTION_ACCENT: u32 = 0x9fd2e9;
+const CONTROL_FILL: u32 = 0x111217;
+const PRESSED_FILL: u32 = 0x2d3f4c;
 
 #[doc(hidden)]
 pub struct ViewState {
@@ -167,21 +181,24 @@ impl PetView {
             };
             let context = NSTextField::labelWithString(&NSString::from_str(copy), mtm);
             context.setAlignment(NSTextAlignment::Center);
-            context.setTextColor(Some(&NSColor::whiteColor()));
-            context.setFont(Some(&NSFont::systemFontOfSize(10.0)));
-            context.setBackgroundColor(Some(&NSColor::blackColor()));
-            context.setDrawsBackground(true);
+            context.setTextColor(Some(&color(PANEL_INK, 1.0)));
+            context.setFont(Some(&NSFont::systemFontOfSize_weight(
+                10.5,
+                semibold_weight(),
+            )));
             context.sizeToFit();
             let size = context.frame().size;
             let top = if snapshot.surface == Surface::ExercisePicker {
-                6.0
+                7.0
+            } else if snapshot.movement_available {
+                211.0
             } else {
-                210.0
+                208.0
             };
             context.setFrame(rect(
-                130.0 - size.width / 2.0 - 6.0,
+                130.0 - (size.width / 2.0).ceil() - 8.0,
                 top,
-                size.width + 12.0,
+                size.width.ceil() + 16.0,
                 16.0,
             ));
             self.attach(&context);
@@ -201,6 +218,8 @@ impl PetView {
             ControlSpec {
                 title: "",
                 label,
+                symbol: "",
+                accent: false,
                 frame: body_control_rect(expanded),
                 intent: Intent::ToggleControls,
             },
@@ -225,28 +244,25 @@ impl PetView {
         };
         let expanded = snapshot.surface != Surface::Collapsed;
         if expanded {
-            let orbit = NSBezierPath::bezierPathWithOvalInRect(rect(38.0, 32.0, 184.0, 172.0));
-            NSColor::colorWithWhite_alpha(1.0, 0.24).setStroke();
-            orbit.setLineWidth(1.0);
-            let dash = [3.0, 4.0];
-            // SAFETY: This array contains two initialized dash lengths.
-            unsafe { orbit.setLineDash_count_phase(dash.as_ptr(), 2, 0.0) };
-            orbit.stroke();
+            draw_orbit(snapshot.movement_available);
+            if let Some(context) = &self.ivars().widgets.borrow().context {
+                draw_context_pill(context.frame());
+            }
         }
         let body_control = body_control_rect(expanded);
+        let sprite_top = if snapshot.surface == Surface::Controls && snapshot.movement_available {
+            body_control.origin.y - 6.0
+        } else {
+            body_control.origin.y
+        };
         let side = f64::from(snapshot.sprite.surface().points());
         let body = rect(
             body_control.origin.x + ((body_control.size.width - side) / 2.0).ceil(),
-            body_control.origin.y + ((body_control.size.height - side) / 2.0).ceil(),
+            sprite_top + ((body_control.size.height - side) / 2.0).ceil(),
             side,
             side,
         );
-        let signal = rect(
-            body_control.origin.x + 92.0,
-            body_control.origin.y + 8.0,
-            20.0,
-            20.0,
-        );
+        let signal = rect(body_control.origin.x + 92.0, sprite_top + 8.0, 20.0, 20.0);
         self.ivars()
             .renderer
             .draw(&snapshot.sprite, body, Some(signal));
@@ -265,6 +281,49 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
 
+fn color(rgb: u32, alpha: f64) -> Retained<NSColor> {
+    let channel = |shift| f64::from((rgb >> shift) & 255_u32) / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), alpha)
+}
+
+fn semibold_weight() -> NSFontWeight {
+    // SAFETY: AppKit exports this immutable system font weight.
+    unsafe { NSFontWeightSemibold }
+}
+
+fn draw_orbit(has_movement: bool) {
+    let frame = if has_movement {
+        rect(38.0, 32.0, 184.0, 182.0)
+    } else {
+        rect(38.0, 40.0, 184.0, 168.0)
+    };
+    let orbit = NSBezierPath::bezierPathWithOvalInRect(frame);
+    let dash = [3.0, 5.0];
+    // SAFETY: This array contains two initialized dash lengths.
+    unsafe { orbit.setLineDash_count_phase(dash.as_ptr(), 2, 0.0) };
+    color(CONTROL_FILL, 0.70).setStroke();
+    orbit.setLineWidth(2.5);
+    orbit.stroke();
+    color(PANEL_INK, 0.56).setStroke();
+    orbit.setLineWidth(1.0);
+    orbit.stroke();
+}
+
+fn draw_context_pill(frame: NSRect) {
+    let outline = rect(
+        frame.origin.x + 0.5,
+        frame.origin.y - 0.5,
+        frame.size.width - 1.0,
+        18.0,
+    );
+    let pill = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(outline, 9.0, 9.0);
+    color(CONTROL_FILL, 1.0).setFill();
+    pill.fill();
+    color(PANEL_INK, 0.34).setStroke();
+    pill.setLineWidth(1.0);
+    pill.stroke();
+}
+
 fn body_control_rect(expanded: bool) -> NSRect {
     let (width, height) = Surface::Collapsed.size();
     if expanded {
@@ -277,44 +336,64 @@ fn body_control_rect(expanded: bool) -> NSRect {
 struct ControlSpec {
     title: &'static str,
     label: &'static str,
+    symbol: &'static str,
+    accent: bool,
     frame: NSRect,
     intent: Intent,
 }
 
 impl ControlSpec {
-    fn square(
+    fn new(
         title: &'static str,
         label: &'static str,
+        symbol: &'static str,
         intent: Intent,
-        x: f64,
-        y: f64,
-        side: f64,
+        frame: NSRect,
     ) -> Self {
         Self {
             title,
             label,
+            symbol,
+            accent: false,
             intent,
-            frame: rect(x, y, side, side),
+            frame,
         }
     }
 
-    fn top(title: &'static str, label: &'static str, intent: Intent) -> Self {
-        Self::square(title, label, intent, 96.0, 4.0, 68.0)
+    fn primary(mut self) -> Self {
+        self.accent = true;
+        self
     }
 
-    fn close(title: &'static str) -> Self {
-        Self::square(title, title, Intent::Dismiss, 196.0, 94.0, 52.0)
+    fn top(
+        title: &'static str,
+        label: &'static str,
+        symbol: &'static str,
+        intent: Intent,
+        y: f64,
+    ) -> Self {
+        Self::new(title, label, symbol, intent, rect(102.0, y, 56.0, 56.0))
+    }
+
+    fn close(title: &'static str, y: f64) -> Self {
+        Self::new(
+            title,
+            title,
+            "xmark",
+            Intent::Dismiss,
+            rect(196.0, y, 52.0, 52.0),
+        )
     }
 
     fn choose_movement() -> Self {
-        Self::square(
+        Self::new(
             "Choose\nmove",
             "Choose movement exercise",
+            "dumbbell",
             Intent::ChooseMovement,
-            105.0,
-            160.0,
-            50.0,
+            rect(100.0, 160.0, 60.0, 48.0),
         )
+        .primary()
     }
 }
 
@@ -324,32 +403,45 @@ fn controls(snapshot: &Snapshot) -> Vec<ControlSpec> {
         let squat = Exercise::Squat;
         let reach = Exercise::OverheadReach;
         return vec![
-            Spec::square(
+            Spec::new(
                 "10\nSquats",
                 squat.label(),
+                "dumbbell",
                 Intent::StartExercise(squat),
-                4.0,
-                58.0,
-                66.0,
-            ),
-            Spec::square(
-                "10 Overhead\nReaches",
+                rect(8.0, 58.0, 64.0, 64.0),
+            )
+            .primary(),
+            Spec::new(
+                "10× Reach\nOverhead",
                 reach.label(),
+                "arrow.up",
                 Intent::StartExercise(reach),
-                190.0,
-                58.0,
-                66.0,
-            ),
-            Spec::square(
+                rect(188.0, 58.0, 64.0, 64.0),
+            )
+            .primary(),
+            Spec::new(
                 "Back",
                 "Back to Pet actions",
+                "arrow.left",
                 Intent::Back,
-                106.0,
-                174.0,
-                48.0,
+                rect(106.0, 176.0, 48.0, 48.0),
             ),
         ];
     }
+    let (top, sides) = if snapshot.movement_available {
+        (4.0, 94.0)
+    } else {
+        (12.0, 98.0)
+    };
+    let later = || {
+        Spec::new(
+            "Later",
+            "Later",
+            "clock",
+            Intent::Dismiss,
+            rect(12.0, sides, 52.0, 52.0),
+        )
+    };
     match snapshot.summon.purpose {
         Purpose::FocusCompletion { next } => {
             let (title, label) = match next {
@@ -357,9 +449,9 @@ fn controls(snapshot: &Snapshot) -> Vec<ControlSpec> {
                 BreakPhase::Long => ("Long\nbreak", "Start Long break"),
             };
             let mut actions = vec![
-                Spec::top(title, label, Intent::StartBreak),
-                Spec::square("Later", "Later", Intent::Dismiss, 12.0, 94.0, 52.0),
-                Spec::close("Close"),
+                Spec::top(title, label, "play.fill", Intent::StartBreak, top).primary(),
+                later(),
+                Spec::close("Close", sides),
             ];
             if snapshot.movement_available {
                 actions.insert(1, Spec::choose_movement());
@@ -367,16 +459,29 @@ fn controls(snapshot: &Snapshot) -> Vec<ControlSpec> {
             actions
         }
         Purpose::BreakCompletion => vec![
-            Spec::top("Start\nFocus", "Start Focus", Intent::StartFocus),
-            Spec::square("Later", "Later", Intent::Dismiss, 12.0, 94.0, 52.0),
-            Spec::close("Close"),
+            Spec::top(
+                "Start\nFocus",
+                "Start Focus",
+                "play.fill",
+                Intent::StartFocus,
+                top,
+            )
+            .primary(),
+            later(),
+            Spec::close("Close", sides),
         ],
         Purpose::ManualCompanion { .. } => vec![
-            Spec::top("Focus", "Open Focus", Intent::OpenFocus),
+            Spec::top("Focus", "Open Focus", "scope", Intent::OpenFocus, top).primary(),
             Spec::choose_movement(),
-            Spec::close("Hide"),
+            Spec::close("Hide", sides),
         ],
-        Purpose::SetupPreview => vec![Spec::top("Close", "Close Pet preview", Intent::Dismiss)],
+        Purpose::SetupPreview => vec![Spec::top(
+            "Close",
+            "Close Pet preview",
+            "xmark",
+            Intent::Dismiss,
+            top,
+        )],
     }
 }
 
@@ -387,6 +492,29 @@ pub(crate) struct ButtonState {
 }
 
 define_class!(
+    // SAFETY: AppKit draws and tracks the cell on the main thread.
+    #[unsafe(super(NSButtonCell))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloPetActionCell"]
+    struct PetButtonCell;
+
+    impl PetButtonCell {
+        #[unsafe(method(drawInteriorWithFrame:inView:))]
+        fn draw_interior(&self, frame: NSRect, view: &NSView) {
+            // Tighten the image-to-title stack so the lower line clears the oval.
+            let bottom_inset = match view.downcast_ref::<PetButton>().map(|button| button.ivars().request.intent) {
+                Some(Intent::ChooseMovement) => 10.0,
+                Some(Intent::StartExercise(Exercise::OverheadReach)) => 14.0,
+                _ => 5.0,
+            };
+            let content = rect(frame.origin.x, frame.origin.y + 5.0, frame.size.width, frame.size.height - 5.0 - bottom_inset);
+            // SAFETY: Delegate all native image and text drawing with a smaller content frame.
+            unsafe { let _: () = msg_send![super(self), drawInteriorWithFrame: content, inView: view]; }
+        }
+    }
+);
+
+define_class!(
     // SAFETY: The button targets itself and installs actions on the main thread.
     #[unsafe(super(NSButton, NSControl, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -395,16 +523,25 @@ define_class!(
     struct PetButton;
 
     impl PetButton {
+        #[unsafe(method(cellClass))]
+        fn cell_class() -> &'static AnyClass { PetButtonCell::class() }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _: Option<&NSEvent>) -> bool { true }
 
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, dirty: NSRect) {
             if !self.is_companion() {
-                let circle = NSBezierPath::bezierPathWithOvalInRect(self.bounds());
-                let fill = if self.isHighlighted() { NSColor::colorWithWhite_alpha(0.22, 1.0) } else { NSColor::blackColor() };
-                fill.setFill();
+                let bounds = self.bounds();
+                let circle = NSBezierPath::bezierPathWithOvalInRect(rect(
+                    0.5, 0.5, bounds.size.width - 1.0, bounds.size.height - 1.0,
+                ));
+                let fill = if self.isHighlighted() { PRESSED_FILL } else { CONTROL_FILL };
+                color(fill, 1.0).setFill();
                 circle.fill();
+                color(PANEL_INK, 0.27).setStroke();
+                circle.setLineWidth(1.0);
+                circle.stroke();
             }
             // SAFETY: AppKit supplies the current drawing context and its dirty rectangle.
             unsafe { let _: () = msg_send![super(self), drawRect: dirty]; }
@@ -487,8 +624,36 @@ impl PetButton {
         button.setAccessibilityLabel(Some(&label));
         button.setToolTip(Some(&label));
         button.setBordered(false);
-        button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-        button.setContentTintColor(Some(&NSColor::whiteColor()));
+        if !spec.symbol.is_empty() {
+            button.setFocusRingType(NSFocusRingType::Exterior);
+            button.setAttributedTitle(&styled_title(&spec));
+            let ink = color(
+                if spec.accent {
+                    ACTION_ACCENT
+                } else {
+                    PANEL_INK
+                },
+                1.0,
+            );
+            button.setContentTintColor(Some(&ink));
+            if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(spec.symbol),
+                None,
+            ) {
+                let size = if spec.frame.size.height >= 56.0 {
+                    15.0
+                } else {
+                    13.0
+                };
+                let configuration = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                    size,
+                    semibold_weight(),
+                );
+                button.setSymbolConfiguration(Some(&configuration));
+                button.setImage(Some(&image));
+                button.setImagePosition(NSCellImagePosition::ImageAbove);
+            }
+        }
         unsafe {
             button.setTarget(Some(&button));
             button.setAction(Some(sel!(haloPetInvoke:)));
@@ -512,4 +677,46 @@ impl PetButton {
         let button = self.retain();
         (button.ivars().callback)(event);
     }
+}
+
+fn styled_title(spec: &ControlSpec) -> Retained<NSMutableAttributedString> {
+    let title = NSString::from_str(spec.title);
+    let attributed =
+        NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &title);
+    let full = NSRange::new(0, title.length());
+    let font_size = if spec.intent == Intent::StartExercise(Exercise::OverheadReach) {
+        10.0
+    } else {
+        11.0
+    };
+    let font = NSFont::systemFontOfSize_weight(font_size, semibold_weight());
+    let ink = color(
+        if spec.accent {
+            ACTION_ACCENT
+        } else {
+            PANEL_INK
+        },
+        1.0,
+    );
+    // SAFETY: The attribute keys take NSFont and NSColor respectively.
+    unsafe {
+        attributed.addAttribute_value_range(NSFontAttributeName, &font, full);
+        attributed.addAttribute_value_range(NSForegroundColorAttributeName, &ink, full);
+    }
+    if let Some((first, _)) = spec.title.split_once('\n') {
+        let start = first.encode_utf16().count() + 1;
+        let secondary = NSRange::new(start, full.length - start);
+        // SAFETY: AppKit exports this immutable system font weight.
+        let font = NSFont::systemFontOfSize_weight(10.0, unsafe { NSFontWeightMedium });
+        // SAFETY: The secondary range starts on the line following the first newline.
+        unsafe {
+            attributed.addAttribute_value_range(NSFontAttributeName, &font, secondary);
+            attributed.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &color(SECONDARY_INK, 1.0),
+                secondary,
+            );
+        }
+    }
+    attributed
 }

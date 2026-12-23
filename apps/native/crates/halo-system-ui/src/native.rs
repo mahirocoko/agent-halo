@@ -8,10 +8,12 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBezierPath, NSButton, NSButtonType, NSCell, NSClipView, NSColor,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent, NSFocusRingType, NSFont,
-    NSFontWeightBold, NSFontWeightRegular, NSLineBreakMode, NSResponder, NSScrollView, NSTextField,
-    NSView,
+    NSAppearanceNameDarkAqua, NSBezierPath, NSButton, NSButtonType, NSCell, NSCellImagePosition,
+    NSClipView, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
+    NSEventModifierFlags, NSFocusRingType, NSFont, NSFontWeightBold, NSFontWeightRegular, NSImage,
+    NSImageSymbolConfiguration, NSLineBreakMode, NSResponder, NSScrollView, NSScroller,
+    NSScrollerPart, NSScrollerStyle, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
@@ -112,10 +114,19 @@ pub(crate) fn paint(parent: &NSView, frame: NSRect, rgb: u32, radius: f64, alpha
     ));
 }
 
+#[derive(Clone, Copy)]
+enum ButtonStyle {
+    Standard,
+    Destructive,
+    Checkbox,
+    Disclosure,
+    CardLink,
+}
+
 pub(crate) struct ButtonState {
     action: Rc<dyn Fn()>,
-    checkbox: Cell<bool>,
-    destructive: Cell<bool>,
+    style: Cell<ButtonStyle>,
+    hovered: Cell<bool>,
 }
 
 define_class!(
@@ -138,30 +149,26 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw_button(&self, dirty: NSRect) {
-            if !self.ivars().checkbox.get() {
-                let (fill, alpha) = if !self.isEnabled() {
-                    (0x36444e, 0.55)
-                } else if self.ivars().destructive.get() {
-                    (0x82373b, 1.0)
-                } else if self.state() == NSControlStateValueOn {
-                    (0x205f4a, 1.0)
-                } else if self.isHighlighted() {
-                    (0x53636e, 1.0)
-                } else {
-                    (0x36444e, 1.0)
-                };
-                color(fill, alpha).setFill();
-                let bounds = self.bounds();
-                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, 6.0, 6.0);
-                path.fill();
-                if self.state() == NSControlStateValueOn {
-                    color(0x99dcc1, 1.0).setStroke();
-                    let inset = rect(0.75, 0.75, bounds.size.width - 1.5, bounds.size.height - 1.5);
-                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, 6.0, 6.0).stroke();
-                }
-            }
+            self.draw_background();
             // SAFETY: NSButton draws its native label, state and focus appearance.
             let _: () = unsafe { msg_send![super(self), drawRect: dirty] };
+            if matches!(self.ivars().style.get(), ButtonStyle::Checkbox)
+                && self.state() == NSControlStateValueOff
+            {
+                self.draw_unchecked_box();
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(true);
+            NSView::setNeedsDisplay(self, true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(false);
+            NSView::setNeedsDisplay(self, true);
         }
 
         #[unsafe(method(keyDown:))]
@@ -169,10 +176,16 @@ define_class!(
             if matches!(event.keyCode(), 36 | 76) && self.isEnabled() {
                 // SAFETY: Dispatch the native control's own target and action.
                 unsafe { self.performClick(None); }
-            } else {
-                // SAFETY: NSButton handles other keys through the normal responder chain.
-                let _: () = unsafe { msg_send![super(self), keyDown: event] };
+                return;
             }
+            if let Some(key) = UsageScrollKey::from_event(event)
+                && let Some(tray) = usage_tray_for(self)
+                && tray.scroll_with_key(key)
+            {
+                return;
+            }
+            // SAFETY: NSButton handles other keys through the normal responder chain.
+            let _: () = unsafe { msg_send![super(self), keyDown: event] };
         }
 
         #[unsafe(method(acceptsFirstMouse:))]
@@ -189,8 +202,8 @@ pub(crate) fn button(
 ) -> Retained<ActionButton> {
     let button = ActionButton::alloc(parent.mtm()).set_ivars(ButtonState {
         action: Rc::new(action),
-        checkbox: Cell::new(false),
-        destructive: Cell::new(false),
+        style: Cell::new(ButtonStyle::Standard),
+        hovered: Cell::new(false),
     });
     // SAFETY: NSButton's designated initializer and self-target with matching selector.
     let button: Retained<ActionButton> = unsafe { msg_send![super(button), initWithFrame: frame] };
@@ -205,23 +218,8 @@ pub(crate) fn button(
     button.setAccessibilityIdentifier(Some(&title));
     button.setBordered(false);
     button.setFocusRingType(NSFocusRingType::Exterior);
-    let foreground = color(if enabled { INK } else { 0xc6ced4 }, 1.0);
-    let attributes = NSDictionary::from_slices(
-        // SAFETY: This attribute key expects NSColor.
-        &[unsafe { objc2_app_kit::NSForegroundColorAttributeName }],
-        &[&***foreground],
-    );
-    let font = NSFont::systemFontOfSize(10.0);
-    button.setFont(Some(&font));
-    // SAFETY: The supplied dictionary maps a Cocoa attribute key to the required NSColor type.
-    let styled = unsafe {
-        NSAttributedString::initWithString_attributes(
-            NSAttributedString::alloc(),
-            &title,
-            Some(&attributes),
-        )
-    };
-    button.setAttributedTitle(&styled);
+    button.setFont(Some(&NSFont::systemFontOfSize(10.0)));
+    button.set_title_ink(&title, if enabled { INK } else { MUTED });
     button.setEnabled(enabled);
     parent.addSubview(&button);
     button
@@ -229,12 +227,39 @@ pub(crate) fn button(
 
 impl ActionButton {
     pub(crate) fn destructive(&self) {
-        self.ivars().destructive.set(true);
+        self.ivars().style.set(ButtonStyle::Destructive);
         NSView::setNeedsDisplay(self, true);
     }
 
+    pub(crate) fn disclosure(&self, expanded: bool) {
+        self.ivars().style.set(ButtonStyle::Disclosure);
+        self.setAlignment(NSTextAlignment::Left);
+        self.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        let symbol = NSString::from_str(if expanded {
+            "chevron.down"
+        } else {
+            "chevron.right"
+        });
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&symbol, None);
+        self.setImage(image.as_deref());
+        self.setImagePosition(NSCellImagePosition::ImageLeft);
+        // SAFETY: AppKit exports an immutable process-lifetime font weight.
+        let weight = unsafe { NSFontWeightBold };
+        self.setFont(Some(&NSFont::systemFontOfSize_weight(11.0, weight)));
+        self.setSymbolConfiguration(Some(
+            &NSImageSymbolConfiguration::configurationWithPointSize_weight(8.0, weight),
+        ));
+        self.track_hover();
+    }
+
+    pub(crate) fn card_link(&self) {
+        self.ivars().style.set(ButtonStyle::CardLink);
+        self.set_title_ink(&self.title(), DARK_INK);
+        self.track_hover();
+    }
+
     pub(crate) fn checkbox(&self, checked: bool, title: &str) {
-        self.ivars().checkbox.set(true);
+        self.ivars().style.set(ButtonStyle::Checkbox);
         self.setButtonType(NSButtonType::Switch);
         self.setTitle(&NSString::from_str(title));
         self.setBordered(false);
@@ -248,6 +273,94 @@ impl ActionButton {
             NSControlStateValueOff
         });
     }
+
+    fn set_title_ink(&self, title: &NSString, ink: u32) {
+        let foreground = color(ink, 1.0);
+        let attributes = NSDictionary::from_slices(
+            // SAFETY: This attribute key expects NSColor.
+            &[unsafe { objc2_app_kit::NSForegroundColorAttributeName }],
+            &[&***foreground],
+        );
+        // SAFETY: The dictionary maps a Cocoa attribute key to the required NSColor type.
+        let styled = unsafe {
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                title,
+                Some(&attributes),
+            )
+        };
+        self.setAttributedTitle(&styled);
+    }
+
+    fn track_hover(&self) {
+        // SAFETY: The control owns its area and is the callback target for its visible lifetime.
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::InVisibleRect
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::MouseEnteredAndExited,
+                Some(self),
+                None,
+            )
+        };
+        self.addTrackingArea(&tracking);
+    }
+
+    fn draw_background(&self) {
+        let active = self.isEnabled() && (self.isHighlighted() || self.ivars().hovered.get());
+        let style = self.ivars().style.get();
+        let bounds = self.bounds();
+        let (fill, alpha) = match style {
+            ButtonStyle::Checkbox => return,
+            ButtonStyle::Disclosure => {
+                if !active {
+                    return;
+                }
+                (0xffffff, if self.isHighlighted() { 0.16 } else { 0.08 })
+            }
+            ButtonStyle::CardLink => (0xffffff, if active { 0.42 } else { 0.20 }),
+            _ if !self.isEnabled() => (0x36444e, 0.55),
+            ButtonStyle::Destructive => (0x82373b, 1.0),
+            ButtonStyle::Standard if self.state() == NSControlStateValueOn => (0x205f4a, 1.0),
+            ButtonStyle::Standard if self.isHighlighted() => (0x53636e, 1.0),
+            ButtonStyle::Standard => (0x36444e, 1.0),
+        };
+        color(fill, alpha).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, 6.0, 6.0).fill();
+        match style {
+            ButtonStyle::CardLink => {
+                stroke_outline(bounds, 6.0, DARK_INK, if active { 0.54 } else { 0.27 })
+            }
+            ButtonStyle::Standard if self.state() == NSControlStateValueOn => {
+                stroke_outline(bounds, 6.0, 0x99dcc1, 1.0)
+            }
+            _ => {}
+        }
+    }
+
+    fn draw_unchecked_box(&self) {
+        let bounds = self.bounds();
+        let glyph = rect(0.5, (bounds.size.height - 15.0) / 2.0, 15.0, 15.0);
+        stroke_outline(
+            glyph,
+            4.0,
+            DARK_INK,
+            if self.isEnabled() { 0.72 } else { 0.40 },
+        );
+    }
+}
+
+fn stroke_outline(bounds: NSRect, radius: f64, ink: u32, alpha: f64) {
+    let inset = rect(
+        bounds.origin.x + 0.5,
+        bounds.origin.y + 0.5,
+        bounds.size.width - 1.0,
+        bounds.size.height - 1.0,
+    );
+    color(ink, alpha).setStroke();
+    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, radius, radius).stroke();
 }
 
 pub(crate) fn text(
@@ -407,6 +520,142 @@ pub(crate) fn scroller(parent: &NSView, frame: NSRect, horizontal: bool) -> Reta
     scroll
 }
 
+enum UsageScrollKey {
+    Top,
+    Bottom,
+    Line(f64),
+    Page(f64),
+}
+
+impl UsageScrollKey {
+    fn from_event(event: &NSEvent) -> Option<Self> {
+        let shortcuts = NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option;
+        if event.modifierFlags().intersects(shortcuts) {
+            return None;
+        }
+        match event.keyCode() {
+            115 => Some(Self::Top),
+            119 => Some(Self::Bottom),
+            116 => Some(Self::Page(-1.0)),
+            121 => Some(Self::Page(1.0)),
+            126 => Some(Self::Line(-1.0)),
+            125 => Some(Self::Line(1.0)),
+            _ => None,
+        }
+    }
+}
+
+define_class!(
+    // The native scrollbar remains interactive. The clip extends underneath it.
+    #[unsafe(super(NSScrollView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloSystemUsageTray"]
+    struct UsageTray;
+
+    impl UsageTray {
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if !UsageScrollKey::from_event(event).is_some_and(|key| self.scroll_with_key(key)) {
+                // SAFETY: Forward unhandled keys to NSScrollView.
+                let _: () = unsafe { msg_send![super(self), keyDown: event] };
+            }
+        }
+
+        #[unsafe(method(tile))]
+        fn tile(&self) {
+            // SAFETY: NSScrollView positions its clip and scroller before expanding the clip.
+            let _: () = unsafe { msg_send![super(self), tile] };
+            let clip = self.contentView();
+            let frame = clip.frame();
+            let width = self.bounds().size.width - frame.origin.x;
+            if frame.size.width != width {
+                clip.setFrameSize(NSSize::new(width, frame.size.height));
+            }
+        }
+    }
+);
+
+impl UsageTray {
+    fn scroll_with_key(&self, key: UsageScrollKey) -> bool {
+        let Some(document) = self.documentView() else {
+            return false;
+        };
+        let visible = self.documentVisibleRect();
+        let bounds = document.bounds();
+        let y = match key {
+            UsageScrollKey::Top => bounds.origin.y,
+            UsageScrollKey::Bottom => bounds.origin.y + bounds.size.height - visible.size.height,
+            UsageScrollKey::Line(direction) => visible.origin.y + direction * 40.0,
+            UsageScrollKey::Page(direction) => visible.origin.y + direction * visible.size.height,
+        };
+        scroll_to(self, NSPoint::new(visible.origin.x, y));
+        true
+    }
+}
+
+fn usage_tray_for(view: &NSView) -> Option<Retained<UsageTray>> {
+    if let Some(tray) = view
+        .enclosingScrollView()
+        .and_then(|scroll| scroll.downcast::<UsageTray>().ok())
+    {
+        return Some(tray);
+    }
+    // Compact Usage toolbar buttons share a parent with the tray.
+    // SAFETY: This main-thread key event owns a live view hierarchy.
+    let board = unsafe { view.superview() }?;
+    board
+        .subviews()
+        .iter()
+        .find_map(|sibling| sibling.downcast::<UsageTray>().ok())
+}
+
+define_class!(
+    // Only the thumb is painted. AppKit owns its position, dragging and accessibility.
+    #[unsafe(super(NSScroller, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloSystemTrayRail"]
+    struct TrayRail;
+
+    impl TrayRail {
+        #[unsafe(method(drawRect:))]
+        fn draw(&self, _dirty: NSRect) {
+            let knob = self.rectForPart(NSScrollerPart::Knob);
+            if self.isEnabled() && knob.size.height > 0.0 {
+                let width = 3.0;
+                let x = (self.bounds().size.width - width) / 2.0;
+                let thumb = rect(x, knob.origin.y, width, knob.size.height);
+                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(thumb, 1.5, 1.5);
+                color(DARK_INK, 0.70).setFill();
+                path.fill();
+                color(INK, 0.55).setStroke();
+                path.stroke();
+            }
+        }
+    }
+);
+
+pub(crate) fn usage_tray(parent: &NSView, frame: NSRect) -> Retained<NSScrollView> {
+    let mtm = parent.mtm();
+    let scroll = UsageTray::alloc(mtm).set_ivars(());
+    // SAFETY: NSScrollView's designated frame initializer.
+    let scroll: Retained<UsageTray> = unsafe { msg_send![super(scroll), initWithFrame: frame] };
+    scroll.setDrawsBackground(false);
+    scroll.setScrollerStyle(NSScrollerStyle::Legacy);
+    scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(false);
+    if let Some(native) = scroll.verticalScroller() {
+        let rail = TrayRail::alloc(mtm).set_ivars(());
+        // SAFETY: The existing scroller frame specifies a vertical scrollbar.
+        let rail: Retained<TrayRail> =
+            unsafe { msg_send![super(rail), initWithFrame: native.frame()] };
+        scroll.setVerticalScroller(Some(&rail));
+    }
+    parent.addSubview(&scroll);
+    Retained::into_super(scroll)
+}
+
 pub(crate) fn scroll_to(scroll: &NSScrollView, target: NSPoint) {
     let clip: Retained<NSClipView> = scroll.contentView();
     let bounds = NSRect::new(target, clip.bounds().size);
@@ -444,11 +693,13 @@ pub(crate) fn stack_card(
     parent: &NSView,
     frame: NSRect,
     tone: u32,
-    header: (&str, &str),
+    header: Option<(&str, &str)>,
     column: Column,
 ) {
-    let (view, top) = card_shell(parent, frame, tone, Some(header), &column);
-    view.setAccessibilityIdentifier(Some(&NSString::from_str(header.1)));
+    let (view, top) = card_shell(parent, frame, tone, header, &column);
+    if let Some((_, title)) = header {
+        view.setAccessibilityIdentifier(Some(&NSString::from_str(title)));
+    }
     column.view.setFrame(rect(9.0, top, column.width, column.y));
     view.addSubview(&column.view);
 }
@@ -466,7 +717,7 @@ fn card_shell(
         frame,
         Paint {
             rgb: Some(tone),
-            radius: 13.0,
+            radius: 16.0,
             alpha: 1.0,
         },
     );

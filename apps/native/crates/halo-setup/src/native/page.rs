@@ -9,7 +9,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSObject, NSRect};
 
-use super::controls::{Control, FlippedView, LabelKind, label, line_height, rect};
+use super::controls::{ButtonStyle, Control, FlippedView, LabelKind, label, line_height, rect};
+use super::paint::Mark;
 use super::{BackupState, Confirmation, Inner};
 use crate::{
     AssertionStatus, AwakeMode, AwakeTarget, BatteryPreference, BridgeStatus, ClosedLidStatus,
@@ -48,6 +49,14 @@ struct Row {
     detail: Option<Retained<NSTextField>>,
     controls: Vec<Control>,
     thumbnail: Option<Retained<Thumbnail>>,
+    style: RowStyle,
+}
+
+#[derive(Clone, Copy)]
+enum RowStyle {
+    Heading,
+    Setting,
+    Confirmation,
 }
 
 pub(super) struct Page {
@@ -106,44 +115,59 @@ impl Page {
 
     pub(super) fn layout(&self, width: f64) {
         let content = (width - 28.0).max(0.0);
-        let mut y = 9.0;
+        let mut y = 8.0;
+        let mut marks = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
+            let top = y;
+            let padding = if matches!(row.style, RowStyle::Confirmation) {
+                10.0
+            } else {
+                0.0
+            };
+            let left = 14.0 + padding;
+            let row_width = (content - 2.0 * padding).max(0.0);
+            y += padding + 4.0;
             let start = y;
             let group_width = row
                 .controls
                 .iter()
                 .map(|control| control.width + GAP)
                 .sum::<f64>();
-            let beside = !row.controls.is_empty() && content - group_width >= 180.0;
+            let minimum_copy = if row.detail.is_none() { 94.0 } else { 168.0 };
+            let beside = !row.controls.is_empty() && row_width - group_width >= minimum_copy;
             let copy_width = if beside {
-                content - group_width
+                row_width - group_width
             } else {
-                content
+                row_width
             };
             let inset = if let Some(thumbnail) = &row.thumbnail {
-                thumbnail.setFrame(rect(14.0, start, THUMBNAIL, THUMBNAIL));
+                thumbnail.setFrame(rect(left, start, THUMBNAIL, THUMBNAIL));
                 THUMBNAIL + GAP
             } else {
                 0.0
             };
-            y += position_label(&row.title, 14.0 + inset, y, copy_width - inset);
+            y += position_label(&row.title, left + inset, y, copy_width - inset);
             if let Some(detail) = &row.detail {
                 y += 2.0;
-                y += position_label(detail, 14.0 + inset, y, copy_width - inset);
+                y += position_label(detail, left + inset, y, copy_width - inset);
             }
             if inset > 0.0 {
                 y = y.max(start + THUMBNAIL);
             }
             let mut x = if beside {
-                14.0 + copy_width + GAP
+                left + copy_width + GAP
             } else {
-                14.0
+                left
             };
-            let mut control_y = if beside { start } else { y + 3.0 };
+            let mut control_y = if beside {
+                start + ((y - start - CONTROL_HEIGHT) / 2.0).max(0.0)
+            } else {
+                y + 5.0
+            };
             for control in &row.controls {
-                let width = control.width.min(content);
-                if x > 14.0 && x + width > 14.0 + content + 0.5 {
-                    x = 14.0;
+                let width = control.width.min(row_width);
+                if x > left && x + width > left + row_width + 0.5 {
+                    x = left;
                     control_y += CONTROL_HEIGHT + 3.0;
                 }
                 control
@@ -152,9 +176,20 @@ impl Page {
                 x += width + GAP;
                 y = y.max(control_y + CONTROL_HEIGHT);
             }
-            y += 11.0;
+            y += padding + 7.0;
+            match row.style {
+                RowStyle::Heading => y += 2.0,
+                RowStyle::Setting => {
+                    marks.push(Mark::Separator(rect(left, y - 2.0, row_width, 0.5)))
+                }
+                RowStyle::Confirmation => {
+                    marks.push(Mark::Confirmation(rect(14.0, top, content, y - top)));
+                    y += 8.0;
+                }
+            }
         }
-        self.view.setFrame(rect(0.0, 0.0, width, y + 5.0));
+        self.view.setFrame(rect(0.0, 0.0, width, y + 9.0));
+        self.view.set_marks(marks);
     }
 }
 
@@ -176,14 +211,19 @@ impl Builder<'_> {
     }
 
     fn heading(&mut self, title: &str, detail: &str) {
-        self.append(title, detail, Vec::new(), LabelKind::Heading);
+        self.append(title, detail, Vec::new(), RowStyle::Heading);
     }
 
     fn row(&mut self, title: &str, detail: &str, controls: Vec<Control>) {
-        self.append(title, detail, controls, LabelKind::Title);
+        self.append(title, detail, controls, RowStyle::Setting);
     }
 
-    fn append(&mut self, title: &str, detail: &str, controls: Vec<Control>, kind: LabelKind) {
+    fn append(&mut self, title: &str, detail: &str, controls: Vec<Control>, style: RowStyle) {
+        let kind = if matches!(style, RowStyle::Heading) {
+            LabelKind::Heading
+        } else {
+            LabelKind::Title
+        };
         let title = label(self.mtm(), title, kind);
         self.page.view.addSubview(&title);
         let detail = (!detail.is_empty()).then(|| {
@@ -199,6 +239,7 @@ impl Builder<'_> {
             detail,
             controls,
             thumbnail: None,
+            style,
         });
     }
 
@@ -493,20 +534,33 @@ impl Builder<'_> {
     }
 
     fn confirmation(&mut self, title: &str, detail: &str, action: &str, id: &'static str) {
-        self.row(
-            title,
-            detail,
-            vec![
-                self.button(
-                    "setup-cancel-confirmation",
-                    "Cancel",
-                    "Cancel confirmation",
-                    true,
-                    Inner::cancel_confirmation,
-                ),
-                self.button(id, action, title, true, Inner::confirm),
-            ],
+        let weak = self.inner.weak.clone();
+        let cancel = Control::styled_button(
+            self.mtm(),
+            "setup-cancel-confirmation",
+            "Cancel",
+            "Cancel confirmation",
+            ButtonStyle::Cancel,
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.cancel_confirmation();
+                }
+            },
         );
+        let weak = self.inner.weak.clone();
+        let confirm = Control::styled_button(
+            self.mtm(),
+            id,
+            action,
+            title,
+            ButtonStyle::Confirm,
+            move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.confirm();
+                }
+            },
+        );
+        self.append(title, detail, vec![cancel, confirm], RowStyle::Confirmation);
     }
 
     fn pet(&mut self, settings: &SetupSettings, status: &SetupStatus) {
@@ -750,13 +804,14 @@ impl Builder<'_> {
                     targets.push(None);
                     selected = choices.len() - 1;
                 }
-                let popup = self.edit_popup(
+                let mut popup = self.edit_popup(
                     "setup-display-picker",
                     &choices,
                     selected,
                     "Target display",
                     move |index| targets.get(index).cloned().flatten(),
                 );
+                popup.width = 220.0;
                 popup.view.setEnabled(
                     self.editable && (!displays.is_empty() || settings.display.is_some()),
                 );

@@ -1,5 +1,6 @@
 mod controls;
 mod page;
+mod paint;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -10,14 +11,15 @@ use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAutoresizingMaskOptions, NSButton, NSButtonType, NSControlStateValueOff,
-    NSControlStateValueOn, NSEvent, NSResponder, NSScrollView, NSScrollerStyle, NSSegmentedControl,
-    NSSplitView, NSSplitViewDividerStyle, NSView,
+    NSAutoresizingMaskOptions, NSButton, NSClipView, NSControlStateValueOff, NSControlStateValueOn,
+    NSEvent, NSResponder, NSScrollView, NSScrollerStyle, NSSegmentedControl, NSSplitView,
+    NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use self::controls::{Control, FlippedView, rect};
+use self::controls::{ButtonStyle, Control, FlippedView, rect};
 use self::page::{Page, THRESHOLD_ID};
+use self::paint::{Mark, ScrollFade};
 use crate::{
     BatteryStatus, ClosedLidStatus, LegacyImport, PreferenceEdit, SettingsChange, SetupAction,
     SetupSection, SetupSettings, SetupStatus, Store,
@@ -87,6 +89,23 @@ define_class!(
     }
 );
 
+define_class!(
+    #[unsafe(super(NSScrollView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloSetupScrollView"]
+    #[ivars = Weak<Inner>]
+    struct SetupScrollView;
+
+    impl SetupScrollView {
+        #[unsafe(method(reflectScrolledClipView:))]
+        fn reflect(&self, clip: &NSClipView) {
+            // SAFETY: AppKit updates its native scroll controls before we paint the footer cue.
+            unsafe { let _: () = msg_send![super(self), reflectScrolledClipView: clip]; }
+            if let Some(inner) = self.ivars().upgrade() { inner.paint_detail(); }
+        }
+    }
+);
+
 enum Confirmation {
     Import {
         legacy: LegacyImport,
@@ -129,6 +148,7 @@ struct Inner {
     nav_compact: Control,
     nav_wide: [Control; 3],
     scroll: Retained<NSScrollView>,
+    scroll_fade: Retained<ScrollFade>,
     page: RefCell<Option<Page>>,
     section: Cell<SetupSection>,
     wide: Cell<bool>,
@@ -175,26 +195,25 @@ impl SetupView {
                 });
             let nav_wide = std::array::from_fn(|index| {
                 let weak = weak.clone();
-                let control = Control::button(
+                Control::styled_button(
                     mtm,
                     NAV_IDS[index],
                     TITLES[index],
                     TITLES[index],
-                    true,
+                    ButtonStyle::Section,
                     move || {
                         if let Some(inner) = weak.upgrade() {
                             inner.select_section(SECTIONS[index]);
                         }
                     },
-                );
-                control
-                    .view
-                    .downcast_ref::<NSButton>()
-                    .unwrap()
-                    .setButtonType(NSButtonType::PushOnPushOff);
-                control
+                )
             });
-            let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
+            // SAFETY: NSScrollView's designated frame initializer.
+            let scroll: Retained<SetupScrollView> = unsafe {
+                msg_send![super(SetupScrollView::alloc(mtm).set_ivars(weak.clone())), initWithFrame: NSRect::ZERO]
+            };
+            let scroll = Retained::into_super(scroll);
+            let scroll_fade = ScrollFade::new(mtm);
             scroll.setDrawsBackground(false);
             scroll.setHasVerticalScroller(true);
             scroll.setAutohidesScrollers(true);
@@ -217,6 +236,7 @@ impl SetupView {
                 navigation.addSubview(&control.view);
             }
             detail.addSubview(&scroll);
+            detail.addSubview(&scroll_fade);
             root.addSubview(&navigation);
             root.addSubview(&detail);
 
@@ -230,6 +250,7 @@ impl SetupView {
                 nav_compact,
                 nav_wide,
                 scroll,
+                scroll_fade,
                 page: RefCell::default(),
                 section: Cell::default(),
                 wide: Cell::default(),
@@ -398,6 +419,7 @@ impl Inner {
                 .downcast_ref::<NSButton>()
                 .unwrap()
                 .setState(NSControlStateValueOn);
+            NSView::setNeedsDisplay(&self.nav_wide[index].view, true);
         }
     }
 
@@ -448,19 +470,62 @@ impl Inner {
         self.nav_compact
             .view
             .setFrame(rect(12.0, 6.0, nav.width - 24.0, 27.0));
+        self.navigation.set_marks(if wide {
+            vec![Mark::Sidebar(rect(
+                5.0,
+                4.0,
+                nav.width - 10.0,
+                nav.height - 8.0,
+            ))]
+        } else {
+            Vec::new()
+        });
         for (index, control) in self.nav_wide.iter().enumerate() {
             control.view.setHidden(!wide);
             control.view.setFrame(rect(
-                10.0,
-                9.0 + 33.0 * index as f64,
-                nav.width - 20.0,
+                14.0,
+                13.0 + 34.0 * index as f64,
+                nav.width - 28.0,
                 28.0,
             ));
         }
-        self.scroll.setFrame(self.detail.bounds());
+        let detail = self.detail.bounds().size;
+        let (x, y) = if wide { (6.0, 8.0) } else { (0.0, 0.0) };
+        self.scroll
+            .setFrame(rect(x, y, detail.width - 2.0 * x, detail.height - y - 16.0));
+        self.scroll_fade.place(self.scroll.frame(), wide);
         if let Some(page) = self.page.borrow().as_ref() {
             page.layout(self.scroll.contentSize().width);
         }
+        self.paint_detail();
+    }
+
+    fn paint_detail(&self) {
+        let size = self.detail.bounds().size;
+        let mut marks = Vec::with_capacity(2);
+        if self.wide.get() {
+            marks.push(Mark::Detail(rect(
+                5.0,
+                4.0,
+                size.width - 10.0,
+                size.height - 8.0,
+            )));
+        }
+        let more_below = self.scroll.documentView().is_some_and(|document| {
+            let visible = self.scroll.documentVisibleRect();
+            visible.size.height > 0.0
+                && visible.origin.y + visible.size.height + 1.0 < document.bounds().size.height
+        });
+        self.scroll_fade.setHidden(!more_below);
+        if more_below {
+            marks.push(Mark::ScrollCue(rect(
+                0.0,
+                size.height - 16.0,
+                size.width,
+                12.0,
+            )));
+        }
+        self.detail.set_marks(marks);
     }
 
     fn render(&self, scroll_to_top: bool) {
@@ -515,6 +580,7 @@ impl Inner {
                 } else {
                     NSControlStateValueOff
                 });
+            NSView::setNeedsDisplay(&control.view, true);
         }
         let page = Page::build(self, section);
         self.scroll.setDocumentView(Some(&page.view));

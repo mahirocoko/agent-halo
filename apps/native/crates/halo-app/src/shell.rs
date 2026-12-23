@@ -6,7 +6,10 @@ use block2::RcBlock;
 use halo_platform::{
     Display, DisplayPreference, OverlayPanel, PanelKey, displays, resolve_display,
 };
-use halo_ui::{Action, Ambient, Board, Layout, PetPurpose, PetView, Pointer, ShellView, Surface};
+use halo_ui::{
+    AMBIENT_WINGS_WIDTH, Action, Ambient, Board, Layout, PetPurpose, PetView, Pointer, ShellView,
+    Surface,
+};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
@@ -212,8 +215,14 @@ impl Shell {
             && self.surface.get() == Surface::Sessions
             && previous != Surface::Sessions.height(rows, detail)
         {
-            self.transition(true);
+            // The native Sessions view has already swapped its content. Resize
+            // in the same event turn so AppKit never paints it at the old height.
+            self.transition(false);
         }
+    }
+
+    pub(crate) fn set_session_selection(&self, detail: bool) {
+        self.set_session_layout(self.session_rows.get(), detail);
     }
 
     fn sync_board(&self) {
@@ -377,7 +386,7 @@ impl Shell {
             )
         } else {
             let wings = if self.ambient.borrow().is_some() {
-                164.0
+                AMBIENT_WINGS_WIDTH
             } else {
                 0.0
             };
@@ -459,7 +468,7 @@ impl Shell {
         }
     }
 
-    fn key(&self, key: PanelKey) -> bool {
+    pub(crate) fn key(&self, key: PanelKey) -> bool {
         let first = self.notch.firstResponder();
         let current = |view: &NSView| {
             let responder: &NSResponder = view;
