@@ -1,45 +1,37 @@
 # Git Commit Guide
 
-There is no commitlint or repository hook enforcing commit messages. This guide reflects the observed history and a recommended local baseline.
-
 ## Commit Message Format
 
-Recent commits use a conventional type and concise imperative subject:
+Use a conventional type and concise imperative subject:
 
 ```text
-feat: add resizable Usage dashboard and persistence
-fix: ship corrected session behavior
-docs: add protocol notes
+feat: add standalone official-agent discovery
+fix: wake native AppKit loop on runtime snapshot updates
+docs: align documentation with native AppKit architecture
+refactor: consolidate shared native UI primitives
 ```
 
 ## Commit Types
 
-- **feat**: new product capability
-- **fix**: behavior or regression correction
+- **feat**: new user-facing capability
+- **fix**: bug or regression fix
 - **docs**: documentation-only change
 - **refactor**: code restructuring without intended behavior change
-- **test**: test coverage or test-only change
-- **build**: tooling/dependency/build change
+- **test**: test coverage or fixture change
+- **build**: packaging, Cargo, or tooling change
 - **chore**: maintenance work
-
-## Subject Rules
-
-- Keep the subject concise and in present tense.
-- Prefer imperative wording.
-- Explain why in the body when the change crosses a protocol, persistence, native, or visual boundary.
-- Keep formatting-only changes separate from behavior changes when practical.
 
 ## Checks Before Commit
 
 ```bash
-pnpm quality
-pnpm test:demo
+pnpm check
+cargo clippy --locked --manifest-path apps/native/Cargo.toml --workspace --all-targets -- -D warnings
 ```
 
-Add native build/install or `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` when the change touches native behavior.
+Add `pnpm test:smoke` and `pnpm desktop:build` (or `pnpm desktop:install`) when changing native UI, persistence, or packaging.
 
 ## Scope and Safety
 
-- Do not commit secrets, local credentials, generated app state, screenshots, or native build output.
-- Keep docs commits separate from code commits when practical.
+- Do not commit secrets, local credentials, `.agent-state/`, `.letta/`, screenshots, or `target/` build output.
+- Do not include AI attribution or co-author trailers.
 - Do not commit or push unless explicitly requested.

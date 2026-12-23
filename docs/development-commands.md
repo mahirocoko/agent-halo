@@ -1,104 +1,60 @@
 # Development Commands
 
-Commands below are verified from the repository scripts and current README.
+All commands run from the repository root on macOS.
 
-## Quick Start
-
-```bash
-pnpm install
-pnpm quality
-```
-
-## Development
+## Verification
 
 ```bash
-pnpm desktop:web       # Browser-only Vite demo on 127.0.0.1:47622
-pnpm desktop:dev       # Tauri desktop development app
-pnpm viewer             # Terminal SSE viewer
-pnpm mod:tail           # Tail the local bridge NDJSON log
-```
-
-The browser demo uses `?demo=1` and optional `demoScenario` query values. It is useful for deterministic UI checks, not proof of native macOS behavior.
-
-## Building
-
-```bash
-pnpm desktop:web:build  # Frontend production build
-pnpm desktop:build      # Tauri native build
-pnpm desktop:install    # Build/install the macOS app
-```
-
-Run Rust checks for the existing Tauri crate without launching the app:
-
-```bash
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
-```
-
-## AppKit Native Preview
-
-Use the separate native verifier from the checkout root on macOS.
-
-```bash
-apps/native/verify.sh roots      # List Cargo workspace manifests once each
-apps/native/verify.sh manifest   # Print the source digest and per-file hashes
-apps/native/verify.sh check      # Check formatting, locked builds/checks, and synthetic tests
-apps/native/verify.sh smoke      # Explicitly run the integrated AppKit fixture in a GUI session
-```
-
-The native workspace has three members. Its standalone sibling crates have separate lockfiles and need their own checks. The verifier discovers both kinds of roots and runs tests serially with temporary fixture state. The [native preview guide](../apps/native/README.md) covers requirements, component demos, checkout-local packaging, coverage limits, and rollback. The existing Tauri install commands above still target the daily-use app.
-
-## Linting and Formatting
-
-```bash
-pnpm format             # Biome format + import organization for biome.json, package.json, and apps/desktop/src
-pnpm format:check       # Check the same source scope
-pnpm lint               # Clean scoped lint gate for the refactored shared/Usage owners
-pnpm lint:desktop       # Inventory all desktop-source findings; legacy findings remain
-pnpm quality            # format:check + lint + check
-```
-
-The broader source lint inventory is intentionally separate from the clean scoped gate while the existing codebase is migrated. `format:all`, `format:check:all`, and `lint:all` cover the repository-wide scope when a deliberate migration is approved.
-
-## Type Checking
-
-```bash
+# Format check, locked compile, and tests across all 11 native Cargo roots
 pnpm check
+# Equivalent:
+apps/native/verify.sh check
+
+# List all native Cargo roots
+apps/native/verify.sh roots
+
+# Print deterministic SHA-256 source manifest
+apps/native/verify.sh manifest
 ```
 
-This runs the root protocol TypeScript check and the desktop TypeScript check.
-
-## Testing
+## Strict Clippy & Formatting
 
 ```bash
-pnpm test:demo
-pnpm test:hooks
-pnpm test:performance
+# Format a workspace/crate
+cargo fmt --manifest-path apps/native/Cargo.toml --all
+
+# Strict Clippy (zero warnings allowed)
+cargo clippy --locked --manifest-path apps/native/Cargo.toml --workspace --all-targets -- -D warnings
+cargo clippy --locked --manifest-path apps/native/crates/halo-system/Cargo.toml --all-targets -- -D warnings
+cargo clippy --locked --manifest-path apps/native/crates/halo-system-ui/Cargo.toml --all-targets -- -D warnings
+cargo clippy --locked --manifest-path apps/native/crates/halo-focus-ui/Cargo.toml --all-targets -- -D warnings
+cargo clippy --locked --manifest-path apps/native/crates/halo-setup/Cargo.toml --all-targets -- -D warnings
 ```
 
-Use one Playwright worker during local iteration when possible. Native bridge, display, camera, notification, Ghostty, and menu-bar behavior still needs a native app check.
-
-## Dependency Management
+## AppKit Smoke & Visual Render Captures
 
 ```bash
-pnpm install
-pnpm add <package>
-pnpm add -D <package>
+# Integrated AppKit smoke test + fresh-process persistence verification
+pnpm test:smoke
+
+# Offscreen shell regression (320pt & 1040pt contrast, keyboard navigation, collapsed wings)
+cargo run --locked --manifest-path apps/native/Cargo.toml --package halo-app --example render-shell -- /tmp/halo-shell-captures
+
+# Isolated panel render smokes
+cargo run --locked --manifest-path apps/native/crates/halo-system-ui/Cargo.toml --example render-smoke -- /tmp/halo-system-captures
+cargo run --locked --manifest-path apps/native/crates/halo-focus-ui/Cargo.toml --example render-smoke -- /tmp/halo-focus-captures
+cargo run --locked --manifest-path apps/native/crates/halo-setup/Cargo.toml --example render-smoke -- /tmp/halo-setup-captures
 ```
 
-Use pnpm only and keep the workspace lockfile authoritative.
-
-## Verification Cadence
-
-For normal source changes:
+## Build, Validate, and Install
 
 ```bash
-pnpm quality
+# Build and validate a signed local Agent Halo.app bundle under apps/native/target/
+pnpm desktop:build
+
+# Validate an installed bundle
+apps/native/packaging/preview.sh validate "/Applications/Agent Halo.app"
+
+# Build, replace /Applications/Agent Halo.app, register with LaunchServices, and launch
+pnpm desktop:install
 ```
-
-For visible desktop changes, add:
-
-```bash
-pnpm test:demo
-```
-
-For Tauri bridge or native changes, add the relevant Tauri Rust, build, or install check. For AppKit preview changes, run `apps/native/verify.sh check` and use the opt-in smoke for integrated fixture coverage when appropriate. Hardware and live integrations require separate verification.
