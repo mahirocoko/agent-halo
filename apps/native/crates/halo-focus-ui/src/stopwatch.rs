@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
+use halo_design::tokens;
 use halo_focus::{
     FocusAction, FocusController, StopwatchHistoryEntry, TimerStatus, format_stopwatch_elapsed,
     group_stopwatch_history,
@@ -14,10 +15,12 @@ use objc2_foundation::NSString;
 use crate::FocusIntent;
 use crate::chrome::StatusBadge;
 use crate::native::{
-    Callback, Canvas, Card, INK, MINT, MUTED, accessibility_group, aligned_label, button, caption,
-    clock, destructive, fit_clock, heading, heading_icon, label, note, place_note, primary, rect,
-    separator, value,
+    ButtonTone, Callback, Canvas, Card, INK, MINT, MUTED, accessibility_group, aligned_label,
+    button, caption, clock, color, destructive, fit_clock_max, heading, heading_icon, label, note,
+    place_note, primary_tinted, rect, separator, value,
 };
+
+const HISTORY_WELL_BG: u32 = 0x0e1017;
 
 fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
     i64::try_from(timestamp_ms)
@@ -73,7 +76,7 @@ pub(crate) struct StopwatchCard {
     finish: Retained<NSButton>,
     discard: Retained<NSButton>,
     history_title: Retained<NSTextField>,
-    history_separators: [Retained<Canvas>; 2],
+    history_divider: Retained<Canvas>,
     clear: Retained<NSButton>,
     empty: Retained<NSTextField>,
     groups: RefCell<Vec<HistoryGroup>>,
@@ -90,7 +93,7 @@ impl StopwatchCard {
         Rc::new_cyclic(|owner: &std::rc::Weak<Self>| {
             let card = Card::new(mtm, "Stopwatch", MINT);
             let parent = &card.body;
-            let icon = heading_icon(parent, "stopwatch");
+            let icon = heading_icon(parent, "stopwatch", MINT);
             let title = heading(parent, "Stopwatch");
             let status = StatusBadge::new(parent, "focus-stopwatch-status");
             let elapsed = clock(parent, "focus-stopwatch-elapsed");
@@ -108,7 +111,7 @@ impl StopwatchCard {
                     }
                 }
             });
-            primary(&start);
+            primary_tinted(&start, ButtonTone::Mint);
             let finish = button(parent, "focus-stopwatch-finish", "Finish", {
                 let action = action.clone();
                 move || action(FocusIntent::Timer(FocusAction::FinishStopwatch))
@@ -126,7 +129,7 @@ impl StopwatchCard {
                 }
             });
             let history_title = label(parent, "History", 11.0, true, INK);
-            let history_separators = std::array::from_fn(|_| separator(parent));
+            let history_divider = separator(parent);
             let clear = button(parent, "focus-stopwatch-clear", "Clear history", {
                 let owner = owner.clone();
                 move || {
@@ -154,7 +157,7 @@ impl StopwatchCard {
                 finish,
                 discard,
                 history_title,
-                history_separators,
+                history_divider,
                 clear,
                 empty,
                 groups: RefCell::default(),
@@ -214,8 +217,16 @@ impl StopwatchCard {
         let status_changed = self.timer_status.replace(timer.status) != timer.status;
         self.arm_discard(self.discard_armed.get() && !status_changed);
         let badge_changed = self.status.update(timer.status, None);
+        self.elapsed.setTextColor(Some(&color(
+            if timer.status == TimerStatus::Running {
+                MINT
+            } else {
+                INK
+            },
+            1.0,
+        )));
         value(&self.elapsed, &timer.elapsed_label_at(now));
-        fit_clock(&self.elapsed, self.elapsed.frame().size.width);
+        fit_clock_max(&self.elapsed, self.elapsed.frame().size.width, 32.0);
 
         let history = controller.stopwatch_history();
         let calendar =
@@ -242,11 +253,12 @@ impl StopwatchCard {
         }
         for group in group_stopwatch_history(history) {
             let parent = &self.card.body;
-            let view = Canvas::new(parent.mtm(), None, 0.0);
+            let view = Canvas::matte_well(parent.mtm(), HISTORY_WELL_BG, tokens::RADIUS_WELL);
             let title = day_title(group.date, today);
             accessibility_group(&view, &format!("{title} Stopwatch history"));
-            let day = label(&view, &title, 11.0, true, INK);
+            let day = label(&view, &title, 10.5, true, INK);
             let total = aligned_label(&view, 10.0, true);
+            total.setTextColor(Some(&color(MINT, 0.96)));
             value(&total, &format_stopwatch_elapsed(group.total_ms));
             total.setAccessibilityLabel(Some(&NSString::from_str("Day total")));
             let rows = group
@@ -255,6 +267,7 @@ impl StopwatchCard {
                 .map(|entry| {
                     let range = label(&view, &time_range(entry), 10.0, false, MUTED);
                     let duration = aligned_label(&view, 10.0, true);
+                    duration.setTextColor(Some(&color(INK, 0.92)));
                     value(&duration, &format_stopwatch_elapsed(entry.duration_ms));
                     duration.setAccessibilityLabel(Some(&NSString::from_str("Session duration")));
                     HistoryRow { range, duration }
@@ -271,39 +284,60 @@ impl StopwatchCard {
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
+        // Header: mint stopwatch icon + bold white title on left, emerald-dot pill badge right when wide.
         self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
-        self.title
-            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
-        if width >= 145.0 {
-            let badge_x = self.status.place(width, 7.0, 59.0);
-            self.title
-                .setFrame(rect(19.0, 7.0, (badge_x - 23.0).max(0.0), 20.0));
+        let badge_in_header = width >= 176.0;
+        let title_w = if badge_in_header {
+            (width - 96.0).max(0.0)
         } else {
-            self.status.place(width, 27.0, width);
-        }
-        self.elapsed.setFrame(rect(0.0, 45.0, width, 43.0));
-        fit_clock(&self.elapsed, width);
-
-        self.start.setFrame(rect(0.0, 92.0, 60.0, 26.0));
-        self.finish.setFrame(rect(64.0, 92.0, 58.0, 26.0));
-        let (discard_x, discard_y) = if width >= 235.0 {
-            (126.0, 92.0)
-        } else {
-            (0.0, 120.0)
+            (width - 21.0).max(0.0)
         };
-        self.discard
-            .setFrame(rect(discard_x, discard_y, 102.0, 26.0));
+        self.title.setFrame(rect(21.0, 7.0, title_w, 19.0));
 
-        let heading_y = discard_y + 37.0;
-        self.history_separators[0].setFrame(rect(0.0, heading_y - 7.0, width, 1.0));
+        // Center hero: generous 18pt breathing space above 32pt tabular readout.
+        let compact = width < 150.0;
+        let elapsed_y = 26.0 + 18.0;
+        self.elapsed.setFrame(rect(0.0, elapsed_y, width, 38.0));
+        fit_clock_max(&self.elapsed, width, 32.0);
+        let actions_y = if badge_in_header {
+            self.status.place_trailing(width, 6.0, 92.0);
+            elapsed_y + 38.0 + 14.0
+        } else {
+            self.status
+                .place_centered(width / 2.0, elapsed_y + 40.0, width);
+            elapsed_y + 40.0 + 20.0 + 14.0
+        };
+
+        // Controls: 32pt Mint Start/Pause + Finish (8pt horizontal gap) → 8pt → 26pt Discard.
+        let row_w = width.min(240.0).round();
+        let row_x = ((width - row_w) / 2.0).round();
+        let discard_y = if compact {
+            self.start.setFrame(rect(row_x, actions_y, row_w, 32.0));
+            self.finish
+                .setFrame(rect(row_x, actions_y + 40.0, row_w, 28.0));
+            actions_y + 76.0
+        } else {
+            let half = ((row_w - 8.0) / 2.0).floor();
+            self.start.setFrame(rect(row_x, actions_y, half, 32.0));
+            self.finish
+                .setFrame(rect(row_x + row_w - half, actions_y, half, 32.0));
+            actions_y + 32.0 + 8.0
+        };
+        self.discard.setFrame(rect(row_x, discard_y, row_w, 26.0));
+
+        // History list inside translucent dark glass #0e1017 @ 0.56 inner wells (14pt above divider).
+        let divider_y = discard_y + 26.0 + 14.0;
+        self.history_divider
+            .setFrame(rect(0.0, divider_y, width, 1.0));
+        let heading_y = divider_y + 9.0;
         self.history_title
-            .setFrame(rect(0.0, heading_y, width, 19.0));
+            .setFrame(rect(0.0, heading_y, width, 18.0));
         let clear_y = if width >= 152.0 {
             heading_y - 3.0
         } else {
-            heading_y + 19.0
+            heading_y + 22.0
         };
-        let clear_width = 94.0;
+        let clear_width = 96.0_f64.min(width);
         let clear_x = if width >= 152.0 {
             width - clear_width
         } else {
@@ -311,49 +345,59 @@ impl StopwatchCard {
         };
         self.clear
             .setFrame(rect(clear_x, clear_y, clear_width, 24.0));
-        let mut y = clear_y + 28.0;
-        self.history_separators[1].setFrame(rect(0.0, y - 2.0, width, 1.0));
+        let mut y = clear_y + 31.0;
         y = place_note(&self.empty, width, y);
 
+        let pad_x = if width < 140.0 { 7.0 } else { 10.0 };
+        let pad_y = 8.0;
+        let inner_w = (width - 2.0 * pad_x).max(0.0);
         for group in &*self.groups.borrow() {
-            let value_width = 65.0_f64.min(width * 0.47);
-            let text_width = width - value_width - 3.0;
+            let value_width = 62.0_f64.min(inner_w * 0.48);
+            let text_width = (inner_w - value_width - 4.0).max(0.0);
             let date_needs_row = group
                 .day
                 .cell()
                 .is_some_and(|cell| cell.cellSize().width > text_width);
             let duration_y = if date_needs_row {
-                group.day.setFrame(rect(0.0, 0.0, width, 17.0));
-                15.0
+                group.day.setFrame(rect(pad_x, pad_y, inner_w, 16.0));
+                pad_y + 15.0
             } else {
-                group.day.setFrame(rect(0.0, 0.0, text_width, 17.0));
-                0.0
+                group.day.setFrame(rect(pad_x, pad_y, text_width, 16.0));
+                pad_y
             };
-            group
-                .total
-                .setFrame(rect(width - value_width, duration_y, value_width, 17.0));
-            let mut row_y = duration_y + 21.0;
+            group.total.setFrame(rect(
+                pad_x + inner_w - value_width,
+                duration_y,
+                value_width,
+                16.0,
+            ));
+            let mut row_y = duration_y + 20.0;
             for row in &group.rows {
-                if width >= 166.0 {
-                    row.range.setFrame(rect(0.0, row_y, text_width, 17.0));
-                    row.duration
-                        .setFrame(rect(width - value_width, row_y, value_width, 17.0));
-                    row_y += 20.0;
-                } else {
-                    row.range.setFrame(rect(0.0, row_y, width, 16.0));
+                if inner_w >= 148.0 {
+                    row.range.setFrame(rect(pad_x, row_y, text_width, 16.0));
                     row.duration.setFrame(rect(
-                        width - value_width,
-                        row_y + 15.0,
+                        pad_x + inner_w - value_width,
+                        row_y,
                         value_width,
                         16.0,
                     ));
-                    row_y += 32.0;
+                    row_y += 19.0;
+                } else {
+                    row.range.setFrame(rect(pad_x, row_y, inner_w, 15.0));
+                    row.duration.setFrame(rect(
+                        pad_x + inner_w - value_width,
+                        row_y + 14.0,
+                        value_width,
+                        15.0,
+                    ));
+                    row_y += 31.0;
                 }
             }
-            group.view.setFrame(rect(0.0, y, width, row_y));
-            y += row_y + 6.0;
+            let group_h = row_y + pad_y - 2.0;
+            group.view.setFrame(rect(0.0, y, width, group_h));
+            y += group_h + 8.0;
         }
-        y + 5.0
+        y + 4.0
     }
 
     pub(crate) fn controls(&self) -> [&NSControl; 4] {

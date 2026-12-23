@@ -1,13 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use halo_design::tokens;
 use halo_focus::FocusController;
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSButton,
-    NSControl, NSResponder, NSScrollView, NSTextField, NSView,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton,
+    NSControl, NSFont, NSFontWeightSemibold, NSResponder, NSScrollView, NSTextField, NSView,
 };
 use objc2_foundation::{NSRect, NSSize, NSString};
 
@@ -15,8 +16,9 @@ use crate::divider::{
     ColumnWidths, DEFAULT_RATIOS, DIVIDER_WIDTH, Divider, DividerEvent, normalize,
 };
 use crate::native::{
-    CARD_INSET, Callback, Canvas, Card, INK, MUTED, SAND, button, caption, heading, heading_icon,
-    label, note, place_note, primary, rect, scroll, scroll_to, scroll_y, value,
+    CARD_INSET, Callback, Canvas, Card, INK, SAND, button, caption, heading, heading_icon, label,
+    note, place_note, rect, row_symbol_icon, scroll, scroll_to, scroll_y,
+    set_button_leading_symbol, value,
 };
 use crate::pomodoro::PomodoroCard;
 use crate::stopwatch::StopwatchCard;
@@ -24,29 +26,59 @@ use crate::{FocusIntent, MoveState, MovementExercise};
 
 const GAP: f64 = 8.0;
 const COLUMN_THRESHOLD: f64 = 490.0;
+const MOVE_ROW_BG: u32 = 0x0e1017;
 type LayoutHandler = Rc<dyn Fn([f64; 3])>;
 
 struct ExerciseRow {
     exercise: MovementExercise,
     action_name: &'static str,
+    well: Retained<Canvas>,
+    glyph: Retained<objc2_app_kit::NSImageView>,
     title: Retained<NSTextField>,
-    details: Retained<NSTextField>,
     start: Retained<NSButton>,
 }
 
 impl ExerciseRow {
     fn layout(&self, y: f64, width: f64) -> f64 {
-        self.title.setFrame(rect(0.0, y + 7.0, width - 54.0, 16.0));
-        if width < 126.0 {
-            self.details.setFrame(rect(0.0, y + 32.0, width, 16.0));
-            self.start.setFrame(rect(width - 48.0, y + 1.0, 48.0, 29.0));
-            y + 54.0
-        } else {
-            self.details
-                .setFrame(rect(0.0, y + 24.0, width - 51.0, 18.0));
+        if width < 186.0 {
+            let row_h = 72.0;
+            // SAFETY: AppKit's font weight is a process-lifetime constant.
+            self.title
+                .setFont(Some(&NSFont::systemFontOfSize_weight(11.0, unsafe {
+                    NSFontWeightSemibold
+                })));
+            self.well.setFrame(rect(0.0, y, width, row_h));
+            self.glyph.setFrame(rect(8.0, 11.0, 16.0, 16.0));
+            self.title
+                .setFrame(rect(27.0, 11.0, (width - 33.0).max(0.0), 17.0));
+            let btn_w = (width - 16.0).clamp(52.0, 80.0);
             self.start
-                .setFrame(rect(width - 48.0, y + 10.0, 48.0, 29.0));
-            y + 48.0
+                .setFrame(rect((width - btn_w) / 2.0, 38.0, btn_w, 26.0));
+            y + row_h + 10.0
+        } else {
+            let row_h = 52.0;
+            // SAFETY: AppKit's font weight is a process-lifetime constant.
+            self.title
+                .setFont(Some(&NSFont::systemFontOfSize_weight(12.5, unsafe {
+                    NSFontWeightSemibold
+                })));
+            self.well.setFrame(rect(0.0, y, width, row_h));
+            let btn_w = 56.0_f64.min((width * 0.34).max(44.0));
+            self.glyph
+                .setFrame(rect(12.0, (row_h - 18.0) / 2.0, 18.0, 18.0));
+            self.title.setFrame(rect(
+                36.0,
+                (row_h - 18.0) / 2.0,
+                (width - 36.0 - btn_w - 14.0).max(0.0),
+                18.0,
+            ));
+            self.start.setFrame(rect(
+                width - btn_w - 10.0,
+                (row_h - 26.0) / 2.0,
+                btn_w,
+                26.0,
+            ));
+            y + row_h + 10.0
         }
     }
 }
@@ -64,45 +96,50 @@ impl MoveCard {
     fn new(mtm: MainThreadMarker, action: Callback) -> Self {
         let card = Card::new(mtm, "Move", SAND);
         let parent = &card.body;
-        let icon = heading_icon(parent, "figure.walk");
+        let icon = heading_icon(parent, "figure.walk", SAND);
         let title = heading(parent, "Move");
         let rows = [
             (
                 MovementExercise::Squat,
                 "focus-move-squat",
-                "Squat",
-                "10× Squats",
+                "figure.strengthtraining.functional",
+                "figure.walk",
+                "Squat · 10x",
                 "Start 10 Squats movement break",
             ),
             (
                 MovementExercise::OverheadReach,
                 "focus-move-reach",
-                "Reach",
-                "10× Reaches",
+                "figure.arms.open",
+                "figure.cooldown",
+                "Reach · 10x",
                 "Start 10 Overhead Reaches movement break",
             ),
         ]
-        .map(|(exercise, id, title, details, action_name)| {
-            let title = label(parent, title, 12.0, true, INK);
-            let details = label(parent, details, 10.0, false, MUTED);
+        .map(|(exercise, id, symbol, fallback, title, action_name)| {
+            let well = Canvas::matte_well(mtm, MOVE_ROW_BG, tokens::RADIUS_WELL);
+            parent.addSubview(&well);
+            let glyph = row_symbol_icon(&well, symbol, fallback);
+            let title = label(&well, title, 12.5, true, INK);
             let action = action.clone();
-            let start = button(parent, id, "Start", move || {
+            let start = button(&well, id, "Start", move || {
                 action(FocusIntent::StartMovement(exercise))
             });
-            primary(&start);
             caption(&start, "Start", action_name);
             start.setEnabled(false);
             ExerciseRow {
                 exercise,
                 action_name,
+                well,
+                glyph,
                 title,
-                details,
                 start,
             }
         });
         let show_pet = button(parent, "focus-move-companion", "Show Pet", move || {
             action(FocusIntent::ShowCompanion)
         });
+        set_button_leading_symbol(&show_pet, "cat.fill", "pawprint.fill");
         show_pet.setEnabled(false);
         let feedback = note(parent);
         feedback.setHidden(true);
@@ -147,14 +184,31 @@ impl MoveCard {
         changed
     }
 
-    fn layout(&self, width: f64) -> f64 {
+    fn layout(&self, width: f64, available_height: Option<f64>) -> f64 {
         self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
         self.title
-            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
-        let y = self.rows[0].layout(34.0, width);
+            .setFrame(rect(21.0, 7.0, (width - 21.0).max(0.0), 19.0));
+        let y = self.rows[0].layout(38.0, width);
         let y = self.rows[1].layout(y, width);
-        self.show_pet.setFrame(rect(0.0, y + 7.0, 75.0, 28.0));
-        place_note(&self.feedback, width, y + 44.0) + 5.0
+        // Each row already appends a 10pt gap; reach ends at `y - 10.0`.
+        let natural_pet_y = (y - 10.0) + 12.0;
+        let feedback_reserve = if self.feedback.isHidden() {
+            0.0
+        } else {
+            self.feedback
+                .cell()
+                .map_or(16.0, |cell| {
+                    cell.cellSizeForBounds(rect(0.0, 0.0, width, 10_000.0))
+                        .height
+                })
+                .max(16.0)
+                + 6.0
+        };
+        let pet_y = available_height.map_or(natural_pet_y, |height| {
+            (height - 6.0 - 32.0 - feedback_reserve).max(natural_pet_y)
+        });
+        self.show_pet.setFrame(rect(0.0, pet_y, width, 32.0));
+        place_note(&self.feedback, width, pet_y + 38.0) + 6.0
     }
 
     fn controls(&self) -> [&NSControl; 3] {
@@ -196,7 +250,7 @@ impl Board {
                     }
                 }
             });
-            let document = Canvas::new(mtm, Some(0x000000), 0.0);
+            let document = Canvas::new(mtm, None, 0.0);
             let viewport = scroll(mtm, &document);
             viewport.setAccessibilityIdentifier(Some(&NSString::from_str("focus-viewport")));
             let pomodoro = PomodoroCard::new(mtm, action.clone(), relayout);
@@ -323,10 +377,11 @@ impl Board {
             .map_or([size.width - GAP; 3], |columns| columns.widths);
         let [pomodoro, stopwatch, movement] =
             widths.map(|width| (width - 2.0 * CARD_INSET).max(0.0));
+        let card_body_height = columns.is_some().then_some((size.height - 14.0).max(0.0));
         let content = [
             self.pomodoro.layout(pomodoro),
             self.stopwatch.layout(stopwatch),
-            self.movement.layout(movement),
+            self.movement.layout(movement, card_body_height),
         ];
         let cards = [
             &self.pomodoro.card,
@@ -442,7 +497,7 @@ impl FocusView {
         // SAFETY: NSView's designated initializer and a process-lifetime AppKit appearance name.
         let root: Retained<BoardView> = unsafe {
             let root: Retained<BoardView> = msg_send![super(root), initWithFrame: NSRect::ZERO];
-            root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameAqua).as_deref());
+            root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
             root
         };
         root.setAutoresizesSubviews(true);

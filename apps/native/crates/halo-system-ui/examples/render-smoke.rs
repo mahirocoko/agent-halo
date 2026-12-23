@@ -581,6 +581,10 @@ mod smoke {
         unsafe {
             window.setReleasedWhenClosed(false);
         }
+        window.setBackgroundColor(Some(&halo_design::paint::color(
+            halo_design::tokens::SHELL_BG,
+            1.0,
+        )));
         let output = std::path::PathBuf::from(
             std::env::args_os()
                 .nth(1)
@@ -849,7 +853,8 @@ mod smoke {
         mount(&window, &system, Panel::Usage, 668.0, 345.0);
         let usage = system.view(Panel::Usage);
         wait_for("independent loading, error, and quota", || {
-            label(usage, "Checking Antigravity")
+            label(usage, "Checking…")
+                && label(usage, "Fetching latest usage")
                 && label(usage, "Fixture credentials unavailable")
                 && label(usage, "62% left")
         });

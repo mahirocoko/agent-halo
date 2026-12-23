@@ -75,7 +75,7 @@ pub(crate) fn start(
         };
         match result {
             Ok(false) => {}
-            Ok(true) if phase.get() == 14 => {
+            Ok(true) if phase.get() == 15 => {
                 timer.invalidate();
                 probe.options.completed.set(true);
                 let result = if probe.escape_checked.get() {
@@ -135,6 +135,11 @@ impl Probe {
                 menu.performActionForItemAtIndex(0);
             }
             1 if settled() => {
+                mounted(shell, Surface::Usage)?;
+                println!("Default launch opened on Usage");
+                shell.handle(Action::Select(Surface::Focus));
+            }
+            2 if settled() => {
                 let root = mounted(shell, Surface::Focus)?;
                 if initial_layout
                     .iter()
@@ -157,7 +162,7 @@ impl Probe {
                 }
                 click(&*button_id(&root, "focus-stopwatch-start")?);
             }
-            2 if settled() => {
+            3 if settled() => {
                 if !product.stopwatch_running() {
                     return Err("native stopwatch did not start".into());
                 }
@@ -166,7 +171,7 @@ impl Probe {
                 click(&*button_id(&root, "focus-stopwatch-finish")?);
                 shell.handle(Action::Select(Surface::Usage));
             }
-            3 if settled() => {
+            4 if settled() => {
                 if product.persisted_usage_count() < 4 {
                     if since.elapsed() < Duration::from_secs(5) {
                         return Ok(false);
@@ -190,7 +195,7 @@ impl Probe {
                 persistence::edit_usage(&root)?;
                 shell.handle(Action::Select(Surface::Focus));
             }
-            4 if settled() => {
+            5 if settled() => {
                 mounted(shell, Surface::Focus)?;
                 if product.persisted_focus_layout() != Some(product.focus_layout())
                     || product.focus_layout() == *initial_layout
@@ -200,25 +205,27 @@ impl Probe {
                 println!("Focus divider change persisted and survived mount → unmount → remount");
                 shell.handle(Action::Select(Surface::Runtime));
             }
-            5 if settled() => {
+            6 if settled() => {
                 mounted(shell, Surface::Runtime)?;
                 capture(shell.view.view(), captures, "04-runtime")?;
                 shell.handle(Action::Select(Surface::Services));
             }
-            6 if settled() => {
+            7 if settled() => {
                 mounted(shell, Surface::Services)?;
                 capture(shell.view.view(), captures, "05-services")?;
                 shell.handle(Action::Select(Surface::Setup));
             }
-            7 if settled() => {
+            8 if settled() => {
                 let root = mounted(shell, Surface::Setup)?;
                 capture(shell.view.view(), captures, "06-setup-permissions")?;
+                click(&*button_id(&root, "setup-display")?);
+                persistence::edit_setup_finish(&root)?;
                 click(&*button_id(&root, "setup-pet")?);
                 persistence::edit_setup(&root)?;
                 capture(shell.view.view(), captures, "07-setup-pet")?;
                 click(&*button_id(&root, "setup-preview-pet")?);
             }
-            8 if settled() => {
+            9 if settled() => {
                 let app = NSApplication::sharedApplication(mtm);
                 let pet = app
                     .windows()
@@ -242,7 +249,7 @@ impl Probe {
                 }
                 shell.handle(Action::HidePet);
             }
-            9 if settled() => {
+            10 if settled() => {
                 let app = NSApplication::sharedApplication(mtm);
                 let companion_visible = app.windows().iter().any(|window| {
                     window.windowNumber() != shell.notch.windowNumber()
@@ -263,11 +270,11 @@ impl Probe {
                     shell.handle(Action::Back);
                 }
             }
-            10 if settled() => {
+            11 if settled() => {
                 mounted(shell, Surface::Services)?;
                 shell.handle(Action::Close);
             }
-            11 if settled() => {
+            12 if settled() => {
                 if shell.view.mounted_surface().is_some() || shell.notch.isKeyWindow() {
                     return Err(
                         "collapse did not unmount the last route and release keyboard focus".into(),
@@ -279,21 +286,22 @@ impl Probe {
                 println!("Collapse detached the Services AppKit view");
                 shell.handle(Action::Select(Surface::Usage));
             }
-            12 if settled() => {
+            13 if settled() => {
                 let root = mounted(shell, Surface::Usage)?;
                 persistence::check_usage(&root, product)?;
                 capture(shell.view.view(), captures, "09-usage-remounted")?;
                 shell.handle(Action::Select(Surface::Setup));
             }
-            13 if settled() => {
+            14 if settled() => {
                 let root = mounted(shell, Surface::Setup)?;
                 click(&*button_id(&root, "setup-display")?);
+                persistence::check_setup_finish(&root)?;
                 capture(shell.view.view(), captures, "10-setup-display")?;
                 click(&*button_id(&root, "setup-pet")?);
                 persistence::check_setup(&root)?;
                 shell.handle(Action::Close);
             }
-            14 if settled() => {
+            15 if settled() => {
                 if shell.view.mounted_surface().is_some() {
                     return Err("Persistence sweep left an AppKit route mounted".into());
                 }

@@ -1,20 +1,28 @@
+/// Shell visual finish for the expanded notch and floating bottom dock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellFinish {
+    #[default]
+    DynamicGlass,
+    OledBlack,
+}
+
 /// The shell's routes. Product workers can project data into a board without owning windows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
     #[default]
-    Focus,
     Usage,
+    Focus,
     Runtime,
     Services,
     Setup,
 }
 
 impl Surface {
-    pub const TABS: [Self; 4] = [Self::Focus, Self::Usage, Self::Runtime, Self::Services];
+    pub const TABS: [Self; 4] = [Self::Usage, Self::Focus, Self::Runtime, Self::Services];
 
     pub const ALL: [Self; 5] = [
-        Self::Focus,
         Self::Usage,
+        Self::Focus,
         Self::Runtime,
         Self::Services,
         Self::Setup,
@@ -22,20 +30,24 @@ impl Surface {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Focus => "Focus",
             Self::Usage => "Usage",
+            Self::Focus => "Focus",
             Self::Runtime => "Runtime",
             Self::Services => "Services",
             Self::Setup => "Setup",
         }
     }
 
-    pub const WIDTH: f64 = 1040.0;
+    pub const WIDTH: f64 = 780.0;
 
+    /// Total window height = concave notch body + 42pt floating bottom dock band.
     pub fn height(self) -> f64 {
         match self {
-            Self::Usage => 440.0,
-            _ => 500.0,
+            Self::Usage => 348.0,
+            Self::Focus => 394.0,
+            Self::Runtime => 368.0,
+            Self::Services => 374.0,
+            Self::Setup => 456.0,
         }
     }
 
@@ -48,8 +60,8 @@ impl Surface {
 
     pub(crate) fn symbol(self) -> &'static str {
         match self {
-            Self::Focus => "timer",
             Self::Usage => "chart.bar.fill",
+            Self::Focus => "timer",
             Self::Runtime => "cpu",
             Self::Services => "server.rack",
             Self::Setup => "gearshape.fill",
@@ -57,13 +69,15 @@ impl Surface {
     }
 
     pub(crate) fn palette(self) -> (u32, u32, u32) {
-        match self {
-            Self::Focus => (0xb59ae0, 0x211730, 0xc3abe4),
-            Self::Usage => (0xe1d49f, 0x282211, 0xe0cf85),
-            Self::Runtime => (0x1a3350, 0xf2f6fc, 0x8daecf),
-            Self::Services => (0x154038, 0xf0faf7, 0x8ac8b7),
-            Self::Setup => (0xf0d49a, 0x2b1f11, 0xe9c37d),
-        }
+        use halo_design::tokens;
+        let signal = match self {
+            Self::Focus => tokens::ACCENT_POMODORO,
+            Self::Usage => tokens::ACCENT_CODEX,
+            Self::Runtime => tokens::ACCENT_RUNTIME,
+            Self::Services => tokens::ACCENT_SERVICES,
+            Self::Setup => tokens::INK_PRIMARY,
+        };
+        (tokens::CARD_BG, tokens::INK_PRIMARY, signal)
     }
 }
 
@@ -78,12 +92,13 @@ pub enum Tone {
 
 impl Tone {
     pub(crate) fn light_signal(self) -> u32 {
+        use halo_design::tokens;
         match self {
-            Self::Neutral => 0xb5b7bd,
-            Self::Working => 0x9bcfa8,
-            Self::Attention => 0xffc17b,
-            Self::Done => 0xb8a2e8,
-            Self::Error => 0xffa2a2,
+            Self::Neutral => tokens::STATUS_NEUTRAL,
+            Self::Working => tokens::STATUS_HEALTHY,
+            Self::Attention => tokens::STATUS_WARNING,
+            Self::Done => tokens::ACCENT_ANTIGRAVITY,
+            Self::Error => tokens::STATUS_DANGER,
         }
     }
 }

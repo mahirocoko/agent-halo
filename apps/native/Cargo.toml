@@ -2,6 +2,7 @@
 members = ["crates/halo-app", "crates/halo-ui", "crates/halo-platform"]
 exclude = [
     "crates/halo-companion",
+    "crates/halo-design",
     "crates/halo-focus",
     "crates/halo-focus-ui",
     "crates/halo-movement",
@@ -15,14 +16,15 @@ exclude = [
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
 block2 = "0.6.2"
 objc2 = "0.6.4"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSApplication", "block2", "NSPanel", "NSWindow", "NSResponder", "NSEvent", "NSScreen", "NSColor", "NSGraphics", "NSWorkspace", "NSRunningApplication", "NSView", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSButton", "NSControl", "NSCell", "NSTextField", "NSFont", "NSFontDescriptor", "NSText", "NSBitmapImageRep", "NSImageRep", "NSImage", "NSImageView", "NSBezierPath", "NSGraphicsContext", "NSTrackingArea", "NSAccessibility", "NSAccessibilityProtocols", "NSScrollView", "NSClipView", "NSAppearance"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSEnumerator", "NSNotification", "NSValue", "NSURL", "NSObject", "NSRunLoop", "NSString", "NSTimer"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "objc2-core-foundation", "NSApplication", "block2", "NSPanel", "NSWindow", "NSResponder", "NSEvent", "NSScreen", "NSColor", "NSGraphics", "NSWorkspace", "NSRunningApplication", "NSView", "NSVisualEffectView", "NSGradient", "NSAttributedString", "NSParagraphStyle", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSMenu", "NSMenuItem", "NSButton", "NSControl", "NSCell", "NSTextField", "NSFont", "NSFontDescriptor", "NSText", "NSBitmapImageRep", "NSImageRep", "NSImage", "NSImageView", "NSBezierPath", "NSGraphicsContext", "NSTrackingArea", "NSAccessibility", "NSAccessibilityProtocols", "NSScrollView", "NSClipView", "NSAppearance"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSGeometry", "NSEnumerator", "NSNotification", "NSValue", "NSURL", "NSObject", "NSRunLoop", "NSString", "NSTimer"] }
+halo-design = { path = "crates/halo-design" }
 halo-platform = { path = "crates/halo-platform" }
 halo-ui = { path = "crates/halo-ui" }

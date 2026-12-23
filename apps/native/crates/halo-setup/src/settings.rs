@@ -109,6 +109,31 @@ pub(crate) const MOTION_STATES: [BodyState; 5] = [
     BodyState::Error,
 ];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellFinish {
+    #[default]
+    DynamicGlass,
+    OledBlack,
+}
+
+impl ShellFinish {
+    pub const ALL: [Self; 2] = [Self::DynamicGlass, Self::OledBlack];
+
+    pub const fn preference(self) -> &'static str {
+        match self {
+            Self::DynamicGlass => "dynamic-glass",
+            Self::OledBlack => "oled-black",
+        }
+    }
+
+    fn decode(value: Option<&Value>) -> Self {
+        match value.and_then(Value::as_str) {
+            Some("oled-black") => Self::OledBlack,
+            _ => Self::DynamicGlass,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SetupSettings {
     pub revision: u64,
@@ -116,6 +141,7 @@ pub struct SetupSettings {
     pub display_awake: AwakeMode,
     pub system_awake: AwakeMode,
     pub battery: BatteryPreference,
+    pub shell_finish: ShellFinish,
     pub pet: PetIdentity,
     pub loadout: Loadout,
     pub motion: MotionMap,
@@ -158,6 +184,7 @@ impl SetupSettings {
             battery: get(BatterySleep)
                 .and_then(BatteryPreference::decode)
                 .unwrap_or_default(),
+            shell_finish: crate::ShellFinish::decode(get(ShellFinish)),
             pet: PetIdentity::from_preference(string(Pet)),
             loadout: Loadout::from_preference(string(HaloBotLoadout)),
             motion,
@@ -185,6 +212,7 @@ impl SetupSettings {
 pub enum PreferenceEdit {
     Display(Option<DisplayPreference>),
     Awake(AwakeTarget, AwakeMode),
+    ShellFinish(ShellFinish),
     Pet(PetIdentity),
     PetPart(PartCategory, usize),
     PetMotion(BodyState, Motion),
@@ -214,6 +242,7 @@ impl PreferenceEdit {
                 },
                 json!(mode.preference()),
             ),
+            Self::ShellFinish(finish) => (ShellFinish, json!(finish.preference())),
             Self::Pet(pet) => (Pet, json!(pet.preference())),
             Self::PetPart(category, index) => {
                 let loadout = settings

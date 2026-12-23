@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 
+use halo_design::{icons, paint as dp, tokens};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -7,21 +8,17 @@ use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAccessibilityCheckBoxRole, NSButton,
     NSButtonType, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn,
     NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSPopUpButton, NSResponder, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSStringDrawing, NSTextAlignment, NSTextField, NSView,
+    NSForegroundColorAttributeName, NSImageScaling, NSImageView, NSPopUpButton, NSResponder,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSStringDrawing, NSTextAlignment, NSTextField,
+    NSView,
 };
 use objc2_foundation::{
     NSDictionary, NSNumber, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
 };
 
-use super::paint::{Mark, ink, inset, line, paper, rounded};
+pub(super) use halo_design::paint::rect;
 
-pub(super) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-    NSRect::new(
-        NSPoint::new(x, y),
-        NSSize::new(width.max(0.0), height.max(0.0)),
-    )
-}
+use super::paint::{Mark, ink, inset, inverse_ink, line, muted_ink, rounded};
 
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
@@ -57,9 +54,15 @@ impl FlippedView {
     }
 }
 
+const SECTION_LEFT_PAD: f64 = 10.0;
+const SECTION_ICON_SIZE: f64 = 15.0;
+const SECTION_ICON_GAP: f64 = 7.0;
+
 #[derive(Clone, Copy)]
 pub(super) enum ButtonStyle {
     Section,
+    Choice,
+    Secondary,
     Confirm,
     Cancel,
     Checkbox,
@@ -67,67 +70,188 @@ pub(super) enum ButtonStyle {
 }
 
 define_class!(
+    #[unsafe(super(NSImageView, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloSetupSidebarIcon"]
+    struct SidebarIcon;
+
+    impl SidebarIcon {
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+struct ButtonIvars {
+    style: ButtonStyle,
+    icon: Option<Retained<SidebarIcon>>,
+}
+
+define_class!(
     #[unsafe(super(NSButton, NSControl, NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "AgentHaloSetupButton"]
-    #[ivars = ButtonStyle]
+    #[ivars = ButtonIvars]
     struct StyledButton;
 
     impl StyledButton {
+        #[unsafe(method(setState:))]
+        fn set_state(&self, state: isize) {
+            // SAFETY: Delegate state storage to NSButton before syncing the icon tint.
+            unsafe {
+                let _: () = msg_send![super(self), setState: state];
+            }
+            self.sync_icon_tint();
+        }
+
+        #[unsafe(method(resizeSubviewsWithOldSize:))]
+        fn resize(&self, _old_size: NSSize) {
+            self.layout_icon();
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             let bounds = self.bounds();
             let enabled = self.isEnabled();
             let selected = self.state() == NSControlStateValueOn;
             let pressed = self.isHighlighted();
-            let style = *self.ivars();
+            let style = self.ivars().style;
             if matches!(style, ButtonStyle::Checkbox) {
                 let check = rect(4.5, (bounds.size.height - 15.0) / 2.0, 15.0, 15.0);
                 let path = rounded(check, 4.0);
-                let fill = if !selected { paper(0.46) } else if enabled { ink(1.0) } else { ink(0.38) };
+                let fill = if !selected {
+                    dp::color(tokens::BORDER_RGB, 0.06)
+                } else if enabled {
+                    dp::color(tokens::ACTION_PRIMARY_BG, 1.0)
+                } else {
+                    dp::color(tokens::BORDER_RGB, 0.22)
+                };
                 fill.setFill();
                 path.fill();
-                ink(if !enabled { 0.33 } else if pressed { 1.0 } else { 0.64 }).setStroke();
-                path.setLineWidth(1.2);
+                dp::color(
+                    tokens::BORDER_RGB,
+                    if !enabled {
+                        0.16
+                    } else if selected || pressed {
+                        0.90
+                    } else {
+                        0.32
+                    },
+                )
+                .setStroke();
+                path.setLineWidth(1.1);
                 path.stroke();
                 if selected {
                     let x = check.origin.x;
                     let y = bounds.size.height / 2.0;
                     let down = if self.isFlipped() { 1.0 } else { -1.0 };
-                    line(&[NSPoint::new(x + 3.5, y), NSPoint::new(x + 6.5, y + 3.0 * down), NSPoint::new(x + 11.5, y - 3.0 * down)], &paper(1.0), 1.65);
+                    line(
+                        &[
+                            NSPoint::new(x + 3.5, y),
+                            NSPoint::new(x + 6.5, y + 3.0 * down),
+                            NSPoint::new(x + 11.5, y - 3.0 * down),
+                        ],
+                        &inverse_ink(1.0),
+                        1.7,
+                    );
                 }
-                draw_title(&self.title(), bounds.size, Some(25.0), &ink(if enabled { 1.0 } else { 0.58 }), false);
+                let title_ink = if enabled { ink(1.0) } else { muted_ink(0.60) };
+                draw_title(&self.title(), bounds.size, Some(25.0), &title_ink, false);
                 return;
             }
 
-            let primary = matches!(style, ButtonStyle::Confirm)
-                || (matches!(style, ButtonStyle::Section) && selected);
-            let path = rounded(inset(bounds, 1.0), 8.0);
+            let pill = inset(bounds, 1.0);
+            let radius = pill.size.height / 2.0;
             let faded = matches!(style, ButtonStyle::Unavailable);
-            let fill = if primary { ink(if pressed { 0.82 } else { 1.0 }) }
-                else if pressed { ink(0.15) }
-                else if faded { paper(0.10) }
-                else if matches!(style, ButtonStyle::Cancel) { paper(0.60) }
-                else { paper(0.17) };
-            fill.setFill();
-            path.fill();
-            if matches!(style, ButtonStyle::Cancel | ButtonStyle::Unavailable) {
-                path.setLineWidth(1.0);
-                ink(if faded { 0.23 } else { 0.40 }).setStroke();
-                path.stroke();
+            if matches!(style, ButtonStyle::Confirm) {
+                let fill = if pressed {
+                    tokens::ACTION_DANGER_PRESSED
+                } else {
+                    tokens::ACTION_DANGER_BG
+                };
+                dp::fill_rounded(pill, radius, fill, 0.94);
+                dp::stroke_rounded(pill, radius, tokens::STATUS_DANGER, 0.58, 1.0);
+                draw_title(&self.title(), bounds.size, None, &ink(1.0), true);
+                return;
             }
-            let text = if primary { paper(1.0) } else { ink(if faded { 0.64 } else { 1.0 }) };
-            draw_title(&self.title(), bounds.size, None, &text, !faded);
+            if matches!(style, ButtonStyle::Section) {
+                let leading = pill.origin.x
+                    + SECTION_LEFT_PAD
+                    + if self.ivars().icon.is_some() {
+                        SECTION_ICON_SIZE + SECTION_ICON_GAP
+                    } else {
+                        0.0
+                    };
+                if selected {
+                    dp::draw_tinted_capsule(
+                        pill,
+                        tokens::ACTION_BLUE_BG,
+                        tokens::ACTION_BLUE_PRESSED,
+                        pressed,
+                    );
+                    draw_title(&self.title(), bounds.size, Some(leading), &ink(1.0), true);
+                } else {
+                    if pressed {
+                        dp::draw_dark_pill(pill, tokens::PILL_DARK_PRESSED, 0.96);
+                    }
+                    draw_title(
+                        &self.title(),
+                        bounds.size,
+                        Some(leading),
+                        &muted_ink(0.95),
+                        false,
+                    );
+                }
+                return;
+            }
+            if matches!(style, ButtonStyle::Choice) && selected {
+                dp::draw_tinted_capsule(
+                    pill,
+                    tokens::ACTION_BLUE_BG,
+                    tokens::ACTION_BLUE_PRESSED,
+                    pressed,
+                );
+                draw_title(&self.title(), bounds.size, None, &ink(1.0), true);
+                return;
+            }
+
+            let (fill, alpha) = if faded {
+                (tokens::PILL_DARK_BG, 0.48)
+            } else if pressed {
+                (tokens::PILL_DARK_PRESSED, 0.96)
+            } else {
+                (tokens::PILL_DARK_BG, 0.96)
+            };
+            dp::draw_dark_pill(pill, fill, alpha);
+            let text = if faded {
+                muted_ink(0.60)
+            } else if matches!(style, ButtonStyle::Choice) {
+                muted_ink(0.95)
+            } else {
+                ink(1.0)
+            };
+            draw_title(
+                &self.title(),
+                bounds.size,
+                None,
+                &text,
+                !faded && !matches!(style, ButtonStyle::Choice),
+            );
         }
 
         #[unsafe(method(drawFocusRingMask))]
         fn draw_focus_ring(&self) {
-            rounded(inset(self.bounds(), 1.0), 8.0).fill();
+            let pill = inset(self.bounds(), 1.0);
+            rounded(pill, pill.size.height / 2.0).fill();
         }
 
         #[unsafe(method_id(accessibilityValue))]
         fn accessibility_value(&self) -> Option<Retained<AnyObject>> {
-            if matches!(self.ivars(), ButtonStyle::Checkbox | ButtonStyle::Section) {
+            if matches!(
+                self.ivars().style,
+                ButtonStyle::Checkbox | ButtonStyle::Section | ButtonStyle::Choice
+            ) {
                 let value = NSNumber::numberWithBool(self.state() == NSControlStateValueOn);
                 Some(Retained::into_super(Retained::into_super(Retained::into_super(value))))
             } else {
@@ -149,18 +273,40 @@ define_class!(
 );
 
 impl StyledButton {
-    fn new(mtm: MainThreadMarker, title: &str, style: ButtonStyle) -> Retained<Self> {
+    fn new(
+        mtm: MainThreadMarker,
+        title: &str,
+        style: ButtonStyle,
+        symbol: Option<&str>,
+    ) -> Retained<Self> {
+        let icon = symbol.and_then(|name| {
+            // SAFETY: AppKit font weights are process-lifetime constants.
+            let image = icons::sf_symbol_image(name, 12.5, unsafe { NSFontWeightSemibold })?;
+            // SAFETY: NSImageView's designated frame initializer.
+            let view: Retained<SidebarIcon> =
+                unsafe { msg_send![SidebarIcon::alloc(mtm), initWithFrame: NSRect::ZERO] };
+            view.setImage(Some(&image));
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            view.setAccessibilityElement(false);
+            Some(view)
+        });
         // SAFETY: NSButton's designated frame initializer.
         let button: Retained<Self> = unsafe {
-            msg_send![super(Self::alloc(mtm).set_ivars(style)), initWithFrame: NSRect::ZERO]
+            msg_send![super(Self::alloc(mtm).set_ivars(ButtonIvars { style, icon })), initWithFrame: NSRect::ZERO]
         };
+        if let Some(icon) = &button.ivars().icon {
+            button.addSubview(icon);
+        }
+        button.layout_icon();
+        button.sync_icon_tint();
         button.setTitle(&NSString::from_str(title));
         let button_type = match style {
             ButtonStyle::Checkbox => NSButtonType::Switch,
-            ButtonStyle::Section => NSButtonType::PushOnPushOff,
-            ButtonStyle::Confirm | ButtonStyle::Cancel | ButtonStyle::Unavailable => {
-                NSButtonType::MomentaryPushIn
-            }
+            ButtonStyle::Section | ButtonStyle::Choice => NSButtonType::PushOnPushOff,
+            ButtonStyle::Secondary
+            | ButtonStyle::Confirm
+            | ButtonStyle::Cancel
+            | ButtonStyle::Unavailable => NSButtonType::MomentaryPushIn,
         };
         button.setButtonType(button_type);
         button.setAccessibilityElement(true);
@@ -175,6 +321,32 @@ impl StyledButton {
         button.setAccessibilityRole(Some(role));
         button.setFocusRingType(NSFocusRingType::Exterior);
         button
+    }
+
+    fn layout_icon(&self) {
+        if let Some(icon) = &self.ivars().icon {
+            let bounds = self.bounds();
+            let pill = inset(bounds, 1.0);
+            icon.setFrame(rect(
+                pill.origin.x + SECTION_LEFT_PAD,
+                (bounds.size.height - SECTION_ICON_SIZE) / 2.0,
+                SECTION_ICON_SIZE,
+                SECTION_ICON_SIZE,
+            ));
+        }
+    }
+
+    fn sync_icon_tint(&self) {
+        if let Some(icon) = &self.ivars().icon
+            && objc2::available!(macos = 10.14)
+        {
+            let tint = if self.state() == NSControlStateValueOn {
+                ink(1.0)
+            } else {
+                muted_ink(0.95)
+            };
+            icon.setContentTintColor(Some(&tint));
+        }
     }
 }
 
@@ -218,12 +390,16 @@ define_class!(
             // SAFETY: Preserve AppKit's text field drawing, including current editor state.
             unsafe { let _: () = msg_send![super(self), drawRect: dirty]; }
             let path = rounded(inset(self.bounds(), 0.75), 7.5);
-            ink(if self.isEnabled() { 0.58 } else { 0.30 }).setStroke();
-            path.setLineWidth(1.1);
+            dp::color(
+                tokens::BORDER_RGB,
+                if self.isEnabled() { 0.22 } else { 0.10 },
+            )
+            .setStroke();
+            path.setLineWidth(1.0);
             path.stroke();
             let size = self.bounds().size;
             if size.width >= 64.0 && self.currentEditor().is_none() && self.stringValue().length() <= 3 {
-                draw_title(ns_string!("%"), size, Some(size.width - 21.0), &ink(0.58), false);
+                draw_title(ns_string!("%"), size, Some(size.width - 21.0), &muted_ink(0.85), false);
             }
         }
 
@@ -297,17 +473,15 @@ impl Control {
         enabled: bool,
         invoke: impl Fn() + 'static,
     ) -> Self {
-        let button = if enabled {
-            // SAFETY: The target is installed by Control::new before dispatch is possible.
-            unsafe {
-                NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm)
-            }
+        let style = if enabled {
+            ButtonStyle::Secondary
         } else {
-            Retained::into_super(StyledButton::new(mtm, title, ButtonStyle::Unavailable))
+            ButtonStyle::Unavailable
         };
-        let width = button.intrinsicContentSize().width + 12.0;
+        let button = StyledButton::new(mtm, title, style, None);
+        let width = button.intrinsicContentSize().width + 18.0;
         Self::new(
-            Retained::into_super(button),
+            Retained::into_super(Retained::into_super(button)),
             id,
             label,
             width,
@@ -325,7 +499,7 @@ impl Control {
         checked: bool,
         invoke: impl Fn(bool) + 'static,
     ) -> Self {
-        let button = StyledButton::new(mtm, title, ButtonStyle::Checkbox);
+        let button = StyledButton::new(mtm, title, ButtonStyle::Checkbox, None);
         button.setState(if checked {
             NSControlStateValueOn
         } else {
@@ -354,7 +528,7 @@ impl Control {
         style: ButtonStyle,
         invoke: impl Fn() + 'static,
     ) -> Self {
-        let button = StyledButton::new(mtm, title, style);
+        let button = StyledButton::new(mtm, title, style, None);
         let width = button.intrinsicContentSize().width + 16.0;
         Self::new(
             Retained::into_super(Retained::into_super(button)),
@@ -362,6 +536,56 @@ impl Control {
             label,
             width,
             true,
+            move |_| invoke(),
+        )
+    }
+
+    pub(super) fn section_button(
+        mtm: MainThreadMarker,
+        id: &'static str,
+        title: &str,
+        label: &str,
+        symbol: &str,
+        invoke: impl Fn() + 'static,
+    ) -> Self {
+        let button = StyledButton::new(mtm, title, ButtonStyle::Section, Some(symbol));
+        let width = button.intrinsicContentSize().width
+            + SECTION_LEFT_PAD
+            + SECTION_ICON_SIZE
+            + SECTION_ICON_GAP
+            + 12.0;
+        Self::new(
+            Retained::into_super(Retained::into_super(button)),
+            id,
+            label,
+            width,
+            true,
+            move |_| invoke(),
+        )
+    }
+
+    pub(super) fn toggle_button(
+        mtm: MainThreadMarker,
+        id: &'static str,
+        title: &str,
+        label: &str,
+        enabled: bool,
+        selected: bool,
+        invoke: impl Fn() + 'static,
+    ) -> Self {
+        let button = StyledButton::new(mtm, title, ButtonStyle::Choice, None);
+        button.setState(if selected {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        let width = button.intrinsicContentSize().width + 22.0;
+        Self::new(
+            Retained::into_super(Retained::into_super(button)),
+            id,
+            label,
+            width,
+            enabled,
             move |_| invoke(),
         )
     }
@@ -483,12 +707,13 @@ pub(super) fn label(mtm: MainThreadMarker, title: &str, kind: LabelKind) -> Reta
     };
     if matches!(kind, LabelKind::Detail) {
         text.setFont(Some(&NSFont::systemFontOfSize(size)));
-        text.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        text.setTextColor(Some(&muted_ink(1.0)));
     } else {
         // SAFETY: The system font weight is an immutable AppKit constant.
         text.setFont(Some(&NSFont::systemFontOfSize_weight(size, unsafe {
             NSFontWeightSemibold
         })));
+        text.setTextColor(Some(&ink(1.0)));
     }
     text
 }

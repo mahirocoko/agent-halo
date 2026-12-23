@@ -110,7 +110,7 @@ impl Shell {
                 notch,
                 view,
                 prototype,
-                surface: Cell::new(Surface::Focus),
+                surface: Cell::new(Surface::Usage),
                 expanded: Cell::new(false),
                 display: RefCell::default(),
                 forced_pointer: smoke.then(Cell::default),
@@ -126,7 +126,7 @@ impl Shell {
                 hover_timer: RefCell::default(),
                 transition_timer: RefCell::default(),
                 reveal: Cell::new(0.0),
-                setup_origin: Cell::new(Surface::Focus),
+                setup_origin: Cell::new(Surface::Usage),
             }
         })
     }
@@ -191,6 +191,10 @@ impl Shell {
         if width_changed && !self.expanded.get() {
             self.transition(false);
         }
+    }
+
+    pub(crate) fn set_finish(&self, finish: halo_ui::ShellFinish) {
+        self.view.set_finish(finish);
     }
 
     fn sync_board(&self) {
@@ -344,11 +348,15 @@ impl Shell {
 
     fn target_size(&self, display: &Display) -> NSSize {
         if self.expanded.get() {
+            let surface = self.surface.get();
+            let camera_clearance = if display.has_hardware_notch && surface != Surface::Usage {
+                (display.notch_height + 6.0 - 12.0).max(0.0)
+            } else {
+                0.0
+            };
             NSSize::new(
                 Surface::WIDTH.min((display.frame.size.width - 24.0).max(display.notch_width)),
-                self.surface
-                    .get()
-                    .height()
+                (surface.height() + camera_clearance)
                     .min(display.frame.size.height)
                     .min(display.visible_frame.size.height + display.notch_height),
             )

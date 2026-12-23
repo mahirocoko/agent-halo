@@ -1,45 +1,72 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use halo_design::{icons, paint as dp, tokens};
 use objc2::rc::Retained;
 use objc2::{
     AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
-    NSAppearanceNameDarkAqua, NSBezierPath, NSButton, NSButtonType, NSCell, NSCellImagePosition,
-    NSClipView, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
-    NSEventModifierFlags, NSFocusRingType, NSFont, NSFontWeightBold, NSFontWeightRegular, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSResponder,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton,
+    NSButtonType, NSCell, NSCellImagePosition, NSClipView, NSControl, NSControlStateValueOff,
+    NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFocusRingType, NSFont,
+    NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSLineBreakMode, NSResponder,
     NSScrollView, NSScroller, NSScrollerPart, NSScrollerStyle, NSTextAlignment, NSTextField,
     NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
-    NSAttributedString, NSData, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString,
+    NSAttributedString, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString,
 };
 
-pub(crate) const INK: u32 = 0xf6f6f4;
-pub(crate) const MUTED: u32 = 0xc6ced4;
-pub(crate) const DARK_INK: u32 = 0x1b2526;
-pub(crate) const DARK_MUTED: u32 = 0x354348;
-pub(crate) const GAP: f64 = 12.0;
+pub(crate) use halo_design::paint::{color, rect};
 
-pub(crate) fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
-    NSRect::new(NSPoint::new(x, y), NSSize::new(w.max(0.0), h.max(0.0)))
-}
+pub(crate) const INK: u32 = tokens::INK_PRIMARY;
+pub(crate) const MUTED: u32 = tokens::INK_SECONDARY;
+pub(crate) const DARK_INK: u32 = tokens::INK_PRIMARY;
+pub(crate) const DARK_MUTED: u32 = tokens::INK_SECONDARY;
+pub(crate) const GAP: f64 = 10.0;
 
-fn color(rgb: u32, alpha: f64) -> Retained<NSColor> {
-    let channel = |shift: u32| f64::from((rgb >> shift) & 255) / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), alpha)
-}
-
-#[derive(Default)]
 pub(crate) struct Paint {
     pub(crate) rgb: Option<u32>,
     pub(crate) radius: f64,
     pub(crate) alpha: f64,
+    pub(crate) border_alpha: f64,
+    pub(crate) glass_card: bool,
+    pub(crate) mode: CanvasMode,
+}
+
+impl Default for Paint {
+    fn default() -> Self {
+        Self {
+            rgb: None,
+            radius: 0.0,
+            alpha: 0.0,
+            border_alpha: 0.0,
+            glass_card: false,
+            mode: CanvasMode::Rect,
+        }
+    }
+}
+
+pub(crate) enum CanvasMode {
+    Rect,
+    ConcentricRings {
+        outer: Option<f64>,
+        inner: Option<f64>,
+        accent: u32,
+    },
+    DotMatrix {
+        values: Vec<f64>,
+        rows: usize,
+        accent: u32,
+    },
+    SegmentedLed {
+        fraction: f64,
+        segments: usize,
+        accent: u32,
+    },
 }
 
 type Cancel = Box<dyn Fn() -> bool>;
@@ -73,11 +100,54 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
             let paint = &self.ivars().paint;
+            let bounds = self.bounds();
+            match &paint.mode {
+                CanvasMode::ConcentricRings {
+                    outer,
+                    inner,
+                    accent,
+                } => {
+                    dp::draw_concentric_rings(bounds, *outer, *inner, *accent);
+                    return;
+                }
+                CanvasMode::DotMatrix {
+                    values,
+                    rows,
+                    accent,
+                } => {
+                    dp::draw_dot_matrix_bars(bounds, values, *rows, *accent);
+                    return;
+                }
+                CanvasMode::SegmentedLed {
+                    fraction,
+                    segments,
+                    accent,
+                } => {
+                    dp::draw_segmented_led_bar(bounds, *fraction, *segments, *accent);
+                    return;
+                }
+                CanvasMode::Rect => {}
+            }
+            if paint.glass_card {
+                dp::draw_glass_card(
+                    bounds,
+                    paint.radius,
+                    paint.rgb.unwrap_or(tokens::CARD_BG),
+                    paint.alpha,
+                );
+                return;
+            }
             if let Some(rgb) = paint.rgb {
-                color(rgb, paint.alpha).setFill();
-                let bounds = self.bounds();
-                let radius = paint.radius.min(bounds.size.width / 2.0);
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, radius, radius).fill();
+                dp::fill_rounded(bounds, paint.radius, rgb, paint.alpha);
+            }
+            if paint.border_alpha > 0.0 {
+                dp::stroke_rounded(
+                    bounds,
+                    paint.radius,
+                    tokens::BORDER_RGB,
+                    paint.border_alpha,
+                    1.0,
+                );
             }
         }
     }
@@ -97,6 +167,15 @@ impl Canvas {
         self.ivars().cancel.replace(Some(Box::new(action)));
     }
 
+    pub(crate) fn shell_root(mtm: MainThreadMarker) -> Retained<Self> {
+        let view = Self::new(mtm, NSRect::ZERO, Paint::default());
+        // SAFETY: DarkAqua is an immutable process-lifetime AppKit appearance constant.
+        unsafe {
+            view.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
+        }
+        view
+    }
+
     pub(crate) fn plain(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         Self::new(mtm, frame, Paint::default())
     }
@@ -110,13 +189,133 @@ pub(crate) fn paint(parent: &NSView, frame: NSRect, rgb: u32, radius: f64, alpha
             rgb: Some(rgb),
             radius,
             alpha,
+            ..Paint::default()
         },
     ));
 }
 
-#[derive(Clone, Copy)]
+pub(crate) fn well_box(parent: &NSView, frame: NSRect, radius: f64) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            rgb: Some(0x0e1017),
+            radius,
+            alpha: 0.56,
+            border_alpha: 0.08,
+            ..Paint::default()
+        },
+    ));
+}
+
+pub(crate) fn glass_well(
+    parent: &NSView,
+    frame: NSRect,
+    radius: f64,
+    rgb: u32,
+    alpha: f64,
+    border_alpha: f64,
+) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            rgb: Some(rgb),
+            radius,
+            alpha,
+            border_alpha,
+            ..Paint::default()
+        },
+    ));
+}
+
+pub(crate) fn well_tinted(
+    parent: &NSView,
+    frame: NSRect,
+    radius: f64,
+    rgb: u32,
+    border_alpha: f64,
+) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            rgb: Some(rgb),
+            radius,
+            alpha: 0.94,
+            border_alpha,
+            ..Paint::default()
+        },
+    ));
+}
+
+pub(crate) fn concentric_rings(
+    parent: &NSView,
+    frame: NSRect,
+    outer: Option<f64>,
+    inner: Option<f64>,
+    accent: u32,
+) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            mode: CanvasMode::ConcentricRings {
+                outer,
+                inner,
+                accent,
+            },
+            ..Paint::default()
+        },
+    ));
+}
+
+pub(crate) fn dot_matrix(
+    parent: &NSView,
+    frame: NSRect,
+    values: Vec<f64>,
+    rows: usize,
+    accent: u32,
+) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            mode: CanvasMode::DotMatrix {
+                values,
+                rows,
+                accent,
+            },
+            ..Paint::default()
+        },
+    ));
+}
+
+pub(crate) fn segmented_led(
+    parent: &NSView,
+    frame: NSRect,
+    fraction: f64,
+    segments: usize,
+    accent: u32,
+) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            mode: CanvasMode::SegmentedLed {
+                fraction,
+                segments,
+                accent,
+            },
+            ..Paint::default()
+        },
+    ));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonStyle {
     Standard,
+    Circular,
     Destructive,
     Checkbox,
     Disclosure,
@@ -127,6 +326,7 @@ pub(crate) struct ButtonState {
     action: Rc<dyn Fn()>,
     style: Cell<ButtonStyle>,
     hovered: Cell<bool>,
+    active_blue: Cell<bool>,
 }
 
 define_class!(
@@ -204,6 +404,7 @@ pub(crate) fn button(
         action: Rc::new(action),
         style: Cell::new(ButtonStyle::Standard),
         hovered: Cell::new(false),
+        active_blue: Cell::new(false),
     });
     // SAFETY: NSButton's designated initializer and self-target with matching selector.
     let button: Retained<ActionButton> = unsafe { msg_send![super(button), initWithFrame: frame] };
@@ -218,16 +419,93 @@ pub(crate) fn button(
     button.setAccessibilityIdentifier(Some(&title));
     button.setBordered(false);
     button.setFocusRingType(NSFocusRingType::Exterior);
-    button.setFont(Some(&NSFont::systemFontOfSize(10.0)));
-    button.set_title_ink(&title, if enabled { INK } else { MUTED });
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightSemibold };
+    button.setFont(Some(&NSFont::systemFontOfSize_weight(10.0, weight)));
+    button.set_title_ink(&title, if enabled { INK } else { tokens::INK_MUTED });
     button.setEnabled(enabled);
+    button.track_hover();
     parent.addSubview(&button);
     button
 }
 
+pub(crate) fn symbol_button(
+    parent: &NSView,
+    frame: NSRect,
+    symbol: &str,
+    label: &str,
+    enabled: bool,
+    action: impl Fn() + 'static,
+) -> Retained<ActionButton> {
+    let btn = button(parent, frame, "", enabled, action);
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightSemibold };
+    if let Some(image) = icons::sf_symbol_image(symbol, 11.5, weight) {
+        btn.setImage(Some(&image));
+        btn.setImagePosition(NSCellImagePosition::ImageOnly);
+        if objc2::available!(macos = 10.14) {
+            btn.setContentTintColor(Some(&color(
+                if enabled { INK } else { tokens::INK_MUTED },
+                1.0,
+            )));
+        }
+    } else {
+        btn.setTitle(&NSString::from_str("↻"));
+    }
+    let accessible = NSString::from_str(label);
+    btn.setAccessibilityLabel(Some(&accessible));
+    btn.setAccessibilityIdentifier(Some(&accessible));
+    btn.setToolTip(Some(&accessible));
+    btn.circular(false);
+    btn
+}
+
 impl ActionButton {
+    pub(crate) fn circular(&self, active_blue: bool) {
+        self.ivars().style.set(ButtonStyle::Circular);
+        self.ivars().active_blue.set(active_blue);
+        if objc2::available!(macos = 10.14) {
+            let tint = if !self.isEnabled() {
+                tokens::INK_MUTED
+            } else if active_blue {
+                tokens::INK_PRIMARY
+            } else {
+                INK
+            };
+            self.setContentTintColor(Some(&color(tint, 1.0)));
+        }
+        NSView::setNeedsDisplay(self, true);
+    }
+
     pub(crate) fn destructive(&self) {
         self.ivars().style.set(ButtonStyle::Destructive);
+        self.set_title_ink(&self.title(), tokens::INK_PRIMARY);
+        NSView::setNeedsDisplay(self, true);
+    }
+
+    pub(crate) fn sync_selected(&self, selected: bool) {
+        self.setState(if selected {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        // SAFETY: AppKit exports immutable process-lifetime font weights.
+        let weight = unsafe {
+            if selected {
+                NSFontWeightBold
+            } else {
+                NSFontWeightSemibold
+            }
+        };
+        self.setFont(Some(&NSFont::systemFontOfSize_weight(10.0, weight)));
+        let ink = if !self.isEnabled() {
+            tokens::INK_MUTED
+        } else if selected {
+            tokens::INK_PRIMARY
+        } else {
+            tokens::INK_SECONDARY
+        };
+        self.set_title_ink(&self.title(), ink);
         NSView::setNeedsDisplay(self, true);
     }
 
@@ -235,37 +513,44 @@ impl ActionButton {
         self.ivars().style.set(ButtonStyle::Disclosure);
         self.setAlignment(NSTextAlignment::Left);
         self.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let symbol = NSString::from_str(if expanded {
+        // SAFETY: AppKit exports an immutable process-lifetime font weight.
+        let weight = unsafe { NSFontWeightBold };
+        let symbol = if expanded {
             "chevron.down"
         } else {
             "chevron.right"
-        });
-        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&symbol, None);
+        };
+        let image = icons::sf_symbol_image(symbol, 8.0, weight);
         self.setImage(image.as_deref());
         self.setImagePosition(NSCellImagePosition::ImageLeft);
-        // SAFETY: AppKit exports an immutable process-lifetime font weight.
-        let weight = unsafe { NSFontWeightBold };
         self.setFont(Some(&NSFont::systemFontOfSize_weight(11.0, weight)));
-        self.setSymbolConfiguration(Some(
-            &NSImageSymbolConfiguration::configurationWithPointSize_weight(8.0, weight),
-        ));
-        self.track_hover();
     }
 
     pub(crate) fn card_link(&self) {
         self.ivars().style.set(ButtonStyle::CardLink);
-        self.set_title_ink(&self.title(), DARK_INK);
-        self.track_hover();
+        // SAFETY: AppKit exports an immutable process-lifetime font weight.
+        let weight = unsafe { NSFontWeightSemibold };
+        self.setFont(Some(&NSFont::systemFontOfSize_weight(9.5, weight)));
+        self.set_title_ink(&self.title(), tokens::INK_SECONDARY);
     }
 
     pub(crate) fn checkbox(&self, checked: bool, title: &str) {
         self.ivars().style.set(ButtonStyle::Checkbox);
         self.setButtonType(NSButtonType::Switch);
-        self.setTitle(&NSString::from_str(title));
+        let title = NSString::from_str(title);
+        self.setTitle(&title);
+        self.set_title_ink(
+            &title,
+            if self.isEnabled() {
+                INK
+            } else {
+                tokens::INK_MUTED
+            },
+        );
         self.setBordered(false);
         // SAFETY: AppKit exports an immutable appearance name.
         self.setAppearance(
-            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameAqua }).as_deref(),
+            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
         );
         self.setState(if checked {
             NSControlStateValueOn
@@ -309,34 +594,89 @@ impl ActionButton {
     }
 
     fn draw_background(&self) {
-        let active = self.isEnabled() && (self.isHighlighted() || self.ivars().hovered.get());
+        let hovered = self.ivars().hovered.get();
+        let pressed = self.isHighlighted();
+        let active = self.isEnabled() && (pressed || hovered);
         let style = self.ivars().style.get();
         let bounds = self.bounds();
-        let (fill, alpha) = match style {
-            ButtonStyle::Checkbox => return,
-            ButtonStyle::Disclosure => {
-                if !active {
-                    return;
-                }
-                (0xffffff, if self.isHighlighted() { 0.16 } else { 0.08 })
-            }
-            ButtonStyle::CardLink => (0xffffff, if active { 0.42 } else { 0.20 }),
-            _ if !self.isEnabled() => (0x36444e, 0.55),
-            ButtonStyle::Destructive => (0x82373b, 1.0),
-            ButtonStyle::Standard if self.state() == NSControlStateValueOn => (0x205f4a, 1.0),
-            ButtonStyle::Standard if self.isHighlighted() => (0x53636e, 1.0),
-            ButtonStyle::Standard => (0x36444e, 1.0),
-        };
-        color(fill, alpha).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, 6.0, 6.0).fill();
         match style {
+            ButtonStyle::Checkbox => {}
+            ButtonStyle::Disclosure => {
+                if active {
+                    dp::fill_rounded(
+                        bounds,
+                        tokens::RADIUS_SMALL,
+                        tokens::BORDER_RGB,
+                        if pressed { 0.14 } else { 0.07 },
+                    );
+                }
+            }
             ButtonStyle::CardLink => {
-                stroke_outline(bounds, 6.0, DARK_INK, if active { 0.54 } else { 0.27 })
+                let (rgb, alpha) = if !self.isEnabled() {
+                    (tokens::PILL_DARK_BG, 0.45)
+                } else if pressed {
+                    (tokens::PILL_DARK_PRESSED, 0.98)
+                } else if hovered {
+                    (tokens::PILL_DARK_HOVER, 0.95)
+                } else {
+                    (tokens::PILL_DARK_BG, 0.80)
+                };
+                dp::draw_dark_pill(bounds, rgb, alpha);
             }
-            ButtonStyle::Standard if self.state() == NSControlStateValueOn => {
-                stroke_outline(bounds, 6.0, 0x99dcc1, 1.0)
+            ButtonStyle::Destructive => {
+                if !self.isEnabled() {
+                    dp::draw_dark_pill(bounds, tokens::PILL_DARK_BG, 0.45);
+                } else {
+                    dp::draw_tinted_capsule(
+                        bounds,
+                        tokens::ACTION_DANGER_BG,
+                        tokens::ACTION_DANGER_PRESSED,
+                        pressed,
+                    );
+                }
             }
-            _ => {}
+            ButtonStyle::Circular => {
+                if !self.isEnabled() {
+                    dp::draw_dark_pill(bounds, tokens::PILL_DARK_BG, 0.45);
+                } else if self.ivars().active_blue.get() {
+                    dp::draw_tinted_capsule(
+                        bounds,
+                        tokens::ACTION_BLUE_BG,
+                        tokens::ACTION_BLUE_PRESSED,
+                        pressed,
+                    );
+                } else {
+                    let fill = if pressed {
+                        tokens::PILL_DARK_PRESSED
+                    } else if hovered {
+                        tokens::PILL_DARK_HOVER
+                    } else {
+                        tokens::PILL_DARK_BG
+                    };
+                    dp::draw_dark_pill(bounds, fill, 0.96);
+                }
+            }
+            ButtonStyle::Standard => {
+                if !self.isEnabled() {
+                    dp::draw_dark_pill(bounds, tokens::PILL_DARK_BG, 0.45);
+                } else if self.state() == NSControlStateValueOn {
+                    dp::draw_tinted_capsule(
+                        bounds,
+                        tokens::ACTION_BLUE_BG,
+                        tokens::ACTION_BLUE_PRESSED,
+                        pressed,
+                    );
+                } else {
+                    let fill = if pressed {
+                        tokens::PILL_DARK_PRESSED
+                    } else if hovered {
+                        tokens::PILL_DARK_HOVER
+                    } else {
+                        tokens::PILL_DARK_BG
+                    };
+                    dp::draw_dark_pill(bounds, fill, 0.96);
+                }
+            }
         }
     }
 
@@ -346,38 +686,18 @@ impl ActionButton {
         stroke_outline(
             glyph,
             4.0,
-            DARK_INK,
-            if self.isEnabled() { 0.72 } else { 0.40 },
+            tokens::BORDER_RGB,
+            if self.isEnabled() { 0.36 } else { 0.18 },
         );
     }
 }
 
 fn stroke_outline(bounds: NSRect, radius: f64, ink: u32, alpha: f64) {
-    let inset = rect(
-        bounds.origin.x + 0.5,
-        bounds.origin.y + 0.5,
-        bounds.size.width - 1.0,
-        bounds.size.height - 1.0,
-    );
-    color(ink, alpha).setStroke();
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, radius, radius).stroke();
+    dp::stroke_rounded(bounds, radius, ink, alpha, 1.0);
 }
 
 pub(crate) fn template_icon(parent: &NSView, frame: NSRect, bytes: &[u8], rgb: u32, alpha: f64) {
-    let data = NSData::with_bytes(bytes);
-    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
-        return;
-    };
-    image.setTemplate(true);
-    image.setSize(frame.size);
-    let view = NSImageView::initWithFrame(NSImageView::alloc(parent.mtm()), frame);
-    view.setImage(Some(&image));
-    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-    if objc2::available!(macos = 10.14) {
-        view.setContentTintColor(Some(&color(rgb, alpha)));
-    }
-    view.setAccessibilityElement(false);
-    parent.addSubview(&view);
+    let _ = icons::template_png_view(parent, frame, bytes, rgb, alpha);
 }
 
 pub(crate) fn symbol_icon(
@@ -388,29 +708,36 @@ pub(crate) fn symbol_icon(
     rgb: u32,
     alpha: f64,
 ) {
-    if !objc2::available!(macos = 11.0) {
-        return;
-    }
-    let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-        &NSString::from_str(symbol),
-        None,
-    ) else {
-        return;
-    };
-    image.setTemplate(true);
-    let view = NSImageView::initWithFrame(NSImageView::alloc(parent.mtm()), frame);
-    view.setImage(Some(&image));
-    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
     // SAFETY: AppKit exports an immutable process-lifetime font weight.
     let weight = unsafe { NSFontWeightBold };
-    view.setSymbolConfiguration(Some(
-        &NSImageSymbolConfiguration::configurationWithPointSize_weight(point_size, weight),
-    ));
-    if objc2::available!(macos = 10.14) {
-        view.setContentTintColor(Some(&color(rgb, alpha)));
-    }
-    view.setAccessibilityElement(false);
-    parent.addSubview(&view);
+    let _ = icons::sf_symbol_view(parent, frame, symbol, point_size, weight, rgb, alpha);
+}
+
+pub(crate) fn symbol_icon_regular(
+    parent: &NSView,
+    frame: NSRect,
+    symbol: &str,
+    point_size: f64,
+    rgb: u32,
+    alpha: f64,
+) {
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightRegular };
+    let _ = icons::sf_symbol_view(parent, frame, symbol, point_size, weight, rgb, alpha);
+}
+
+pub(crate) fn text_centered_semibold(
+    parent: &NSView,
+    frame: NSRect,
+    title: &str,
+    size: f64,
+    rgb: u32,
+) -> Retained<NSTextField> {
+    let field = text_centered(parent, frame, title, size, false, rgb);
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightSemibold };
+    field.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
+    field
 }
 
 pub(crate) fn text(
@@ -436,6 +763,35 @@ pub(crate) fn text(
     field.setToolTip(Some(&NSString::from_str(title)));
     field.setFrame(frame);
     parent.addSubview(&field);
+    field
+}
+
+pub(crate) fn text_centered(
+    parent: &NSView,
+    frame: NSRect,
+    title: &str,
+    size: f64,
+    bold: bool,
+    rgb: u32,
+) -> Retained<NSTextField> {
+    let field = text(parent, frame, title, size, bold, rgb);
+    field.setAlignment(NSTextAlignment::Center);
+    field
+}
+
+pub(crate) fn mono_text(
+    parent: &NSView,
+    frame: NSRect,
+    title: &str,
+    size: f64,
+    rgb: u32,
+) -> Retained<NSTextField> {
+    let field = text(parent, frame, title, size, true, rgb);
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightBold };
+    field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+        size, weight,
+    )));
     field
 }
 
@@ -542,14 +898,77 @@ impl Column {
         )
     }
 
-    pub(crate) fn inset(&mut self, child: Column, tone: u32, alpha: f64, padding: f64) {
+    pub(crate) fn mono_line(&mut self, title: &str, size: f64, rgb: u32) {
+        let h = size + 7.0;
+        let field = text(
+            &self.view,
+            rect(0.0, self.y, self.width, h),
+            title,
+            size,
+            true,
+            rgb,
+        );
+        // SAFETY: AppKit exports an immutable process-lifetime font weight.
+        let weight = unsafe { NSFontWeightBold };
+        field.setFont(Some(&NSFont::monospacedDigitSystemFontOfSize_weight(
+            size, weight,
+        )));
+        self.y += h;
+    }
+
+    pub(crate) fn inset(&mut self, child: Column, _tone: u32, _alpha: f64, padding: f64) {
         let height = child.y + 2.0 * padding;
-        paint(
+        well_box(
             &self.view,
             rect(0.0, self.y, self.width, height),
-            tone,
-            9.0,
+            tokens::RADIUS_WELL,
+        );
+        child
+            .view
+            .setFrame(rect(padding, self.y + padding, child.width, child.y));
+        self.view.addSubview(&child.view);
+        self.y += height + 7.0;
+    }
+
+    pub(crate) fn inset_glass(
+        &mut self,
+        child: Column,
+        rgb: u32,
+        alpha: f64,
+        border_alpha: f64,
+        padding: f64,
+        spacing: f64,
+    ) {
+        let height = child.y + 2.0 * padding;
+        glass_well(
+            &self.view,
+            rect(0.0, self.y, self.width, height),
+            tokens::RADIUS_WELL,
+            rgb,
             alpha,
+            border_alpha,
+        );
+        child
+            .view
+            .setFrame(rect(padding, self.y + padding, child.width, child.y));
+        self.view.addSubview(&child.view);
+        self.y += height + spacing;
+    }
+
+    pub(crate) fn inset_tinted(
+        &mut self,
+        child: Column,
+        rgb: u32,
+        border_alpha: f64,
+        padding: f64,
+    ) {
+        let height = child.y + 2.0 * padding;
+        well_tinted(
+            &self.view,
+            rect(0.0, self.y, self.width, height),
+            tokens::RADIUS_WELL,
+            rgb,
+            border_alpha,
         );
         child
             .view
@@ -676,11 +1095,7 @@ define_class!(
                 let width = 3.0;
                 let x = (self.bounds().size.width - width) / 2.0;
                 let thumb = rect(x, knob.origin.y, width, knob.size.height);
-                let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(thumb, 1.5, 1.5);
-                color(DARK_INK, 0.70).setFill();
-                path.fill();
-                color(INK, 0.55).setStroke();
-                path.stroke();
+                dp::fill_rounded(thumb, 1.5, tokens::INK_PRIMARY, 0.36);
             }
         }
     }
@@ -716,17 +1131,31 @@ pub(crate) fn scroll_to(scroll: &NSScrollView, target: NSPoint) {
 pub(crate) fn card(
     parent: &NSView,
     frame: NSRect,
-    tone: u32,
+    accent: Option<u32>,
     header: Option<(&str, &str)>,
     column: Column,
 ) -> Retained<NSScrollView> {
-    let (view, top) = card_shell(parent, frame, tone, header, &column);
+    card_with_id(parent, frame, accent, header, None, column)
+}
+
+pub(crate) fn card_with_id(
+    parent: &NSView,
+    frame: NSRect,
+    accent: Option<u32>,
+    header: Option<(&str, &str)>,
+    id: Option<&str>,
+    column: Column,
+) -> Retained<NSScrollView> {
+    let (view, top) = card_shell(parent, frame, accent, header, &column);
+    if let Some(id) = id.or(header.map(|(_, title)| title)) {
+        view.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
+    }
     let scroll = scroller(
         &view,
         rect(
-            9.0,
+            10.0,
             top,
-            frame.size.width - 18.0,
+            frame.size.width - 20.0,
             frame.size.height - top - CARD_BOTTOM,
         ),
         false,
@@ -736,28 +1165,41 @@ pub(crate) fn card(
     scroll
 }
 
-pub(crate) const HEADER_CARD_TOP: f64 = 47.0;
-const CARD_BOTTOM: f64 = 8.0;
+pub(crate) const HEADER_CARD_TOP: f64 = 38.0;
+const CARD_BOTTOM: f64 = 9.0;
 
 pub(crate) fn stack_card(
     parent: &NSView,
     frame: NSRect,
-    tone: u32,
+    accent: Option<u32>,
     header: Option<(&str, &str)>,
     column: Column,
 ) {
-    let (view, top) = card_shell(parent, frame, tone, header, &column);
-    if let Some((_, title)) = header {
-        view.setAccessibilityIdentifier(Some(&NSString::from_str(title)));
+    stack_card_with_id(parent, frame, accent, header, None, column);
+}
+
+pub(crate) fn stack_card_with_id(
+    parent: &NSView,
+    frame: NSRect,
+    accent: Option<u32>,
+    header: Option<(&str, &str)>,
+    id: Option<&str>,
+    column: Column,
+) {
+    let (view, top) = card_shell(parent, frame, accent, header, &column);
+    if let Some(id) = id.or(header.map(|(_, title)| title)) {
+        view.setAccessibilityIdentifier(Some(&NSString::from_str(id)));
     }
-    column.view.setFrame(rect(9.0, top, column.width, column.y));
+    column
+        .view
+        .setFrame(rect(10.0, top, column.width, column.y));
     view.addSubview(&column.view);
 }
 
 fn card_shell(
     parent: &NSView,
     frame: NSRect,
-    tone: u32,
+    _accent: Option<u32>,
     header: Option<(&str, &str)>,
     content: &Column,
 ) -> (Retained<Canvas>, f64) {
@@ -766,30 +1208,45 @@ fn card_shell(
         mtm,
         frame,
         Paint {
-            rgb: Some(tone),
-            radius: 16.0,
-            alpha: 1.0,
+            rgb: Some(tokens::CARD_BG),
+            radius: tokens::RADIUS_CARD,
+            alpha: tokens::CARD_GLASS_ALPHA,
+            border_alpha: tokens::BORDER_HAIRLINE_ALPHA,
+            glass_card: true,
+            mode: CanvasMode::Rect,
         },
     );
     parent.addSubview(&view);
-    let top = header.map_or(11.0, |(kicker, title)| {
-        text(
-            &view,
-            rect(10.0, 8.0, content.width, 13.0),
-            kicker,
-            8.0,
-            true,
-            content.muted,
-        );
-        text(
-            &view,
-            rect(10.0, 20.0, content.width, 23.0),
-            title,
-            15.0,
-            true,
-            content.ink,
-        );
-        HEADER_CARD_TOP
+    let top = header.map_or(12.0, |(kicker, title)| {
+        if kicker.is_empty() {
+            text(
+                &view,
+                rect(12.0, 12.0, content.width, 20.0),
+                title,
+                13.5,
+                true,
+                content.ink,
+            );
+            HEADER_CARD_TOP
+        } else {
+            text(
+                &view,
+                rect(11.0, 9.0, content.width, 13.0),
+                kicker,
+                8.5,
+                true,
+                tokens::INK_MUTED,
+            );
+            text(
+                &view,
+                rect(11.0, 21.0, content.width, 22.0),
+                title,
+                14.0,
+                true,
+                content.ink,
+            );
+            46.0
+        }
     });
     (view, top)
 }
@@ -904,9 +1361,7 @@ define_class!(
 
         #[unsafe(method(drawRect:))]
         fn draw(&self, _dirty: NSRect) {
-            let center = self.bounds().size.height / 2.0;
-            color(0xb2b7bd, 0.8).setFill();
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(5.0, center - 13.0, 2.0, 26.0), 1.0, 1.0).fill();
+            dp::draw_divider_grip(self.bounds(), self.ivars().drag.get().is_some());
         }
 
         #[allow(deprecated)]

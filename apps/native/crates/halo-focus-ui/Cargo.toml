@@ -8,6 +8,7 @@ publish = false
 resolver = "3"
 
 [dependencies]
+halo-design = { path = "../halo-design" }
 halo-focus = { path = "../halo-focus" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -2,29 +2,54 @@ mod model;
 mod pet;
 mod views;
 
-pub use model::{Action, Ambient, Board, PetPurpose, Pointer, Row, Section, Surface, Tone};
+pub use model::{
+    Action, Ambient, Board, PetPurpose, Pointer, Row, Section, ShellFinish, Surface, Tone,
+};
 pub use pet::PetView;
 pub use views::ActionButton;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use block2::RcBlock;
+use halo_design::{paint as dp, tokens};
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message};
+use objc2::runtime::{AnyClass, Bool};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
-    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSScrollView, NSTextAlignment,
-    NSTextField, NSView,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
+    NSBezierPath, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSGradient,
+    NSGradientDrawingOptions, NSGraphicsContext, NSImage, NSImageScaling, NSImageView,
+    NSLineBreakMode, NSScrollView, NSTextAlignment, NSTextField, NSView,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
-use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString, ns_string};
 use views::{Canvas, attach, clear, color, label, rect, round_rect};
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../resources/app-icon.png");
 
-const BOARD_INSET: f64 = 12.0;
-const NAV_HEIGHT: f64 = 32.0;
-const NAV_GAP: f64 = 8.0;
 const BOARD_SCROLL_INSET: f64 = 15.0;
+const DOCK_HEIGHT: f64 = 36.0;
+const DOCK_GAP: f64 = 10.0;
+const DOCK_BAND: f64 = DOCK_HEIGHT + DOCK_GAP;
+const DOCK_RADIUS: f64 = 18.0;
+/// Subtle top air-gap and 4-corner radius for the Droppy Floating Dynamic Island (Dynamic Glass / unnotched).
+const ISLAND_TOP_INSET: f64 = 6.0;
+const ISLAND_RADIUS: f64 = 28.0;
+const DOCK_PAD_X: f64 = 6.0;
+const DOCK_DIVIDER_GAP: f64 = 6.0;
+const DOCK_DIVIDER_W: f64 = 1.0;
+const DOCK_DIVIDER_H: f64 = 14.0;
+const DOCK_TOOL_GAP: f64 = 5.0;
+const SETUP_DOCK_WIDTH: f64 = 158.0;
+/// Minimum shell width at which the text pill dock appears (compact icon dock below 480pt).
+const WIDE_DOCK_THRESHOLD: f64 = 480.0;
+/// Widths for the 4 text segments in dock order: Usage, Focus, Runtime, Services.
+const TAB_WIDTHS: [f64; 4] = [68.0, 62.0, 76.0, 78.0];
+const COMPACT_TAB_WIDTH: f64 = 28.0;
+const TAB_HEIGHT: f64 = 28.0;
+const TOOL_DIAMETER: f64 = 28.0;
+
 /// Combined width for the two collapsed activity labels beside the camera area.
 pub const AMBIENT_WINGS_WIDTH: f64 = 216.0;
 
@@ -104,8 +129,61 @@ impl RouteView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct MaskKey {
+    w: u64,
+    h: u64,
+    cw: u64,
+    ch: u64,
+    reveal: u64,
+    dock: Option<[u64; 4]>,
+    dock_alpha: u64,
+    finish: u8,
+    floating_island: bool,
+}
+
+impl MaskKey {
+    fn from(
+        size: NSSize,
+        camera: NSSize,
+        reveal: f64,
+        dock_rect: Option<NSRect>,
+        dock_alpha: f64,
+        finish: ShellFinish,
+        floating_island: bool,
+    ) -> Self {
+        Self {
+            w: size.width.to_bits(),
+            h: size.height.to_bits(),
+            cw: camera.width.to_bits(),
+            ch: camera.height.to_bits(),
+            reveal: reveal.to_bits(),
+            dock: dock_rect.map(|r| {
+                [
+                    r.origin.x.to_bits(),
+                    r.origin.y.to_bits(),
+                    r.size.width.to_bits(),
+                    r.size.height.to_bits(),
+                ]
+            }),
+            dock_alpha: dock_alpha.to_bits(),
+            finish: match finish {
+                ShellFinish::DynamicGlass => 0,
+                ShellFinish::OledBlack => 1,
+            },
+            floating_island,
+        }
+    }
+}
+
 pub struct ShellView {
     root: Retained<Canvas>,
+    backdrop: Retained<NSVisualEffectView>,
+    body_glass: Option<Retained<NSView>>,
+    dock_glass: Option<Retained<NSView>>,
+    chrome: Retained<Canvas>,
+    mask_key: Cell<Option<MaskKey>>,
+    finish: Cell<ShellFinish>,
     notch_button: Retained<ActionButton>,
     ambient_left: Retained<NSTextField>,
     ambient_right: Retained<NSTextField>,
@@ -133,9 +211,49 @@ impl ShellView {
         action: Rc<dyn Fn(Action)>,
         pointer: Rc<dyn Fn(Pointer)>,
     ) -> Self {
-        // SAFETY: AppKit's font weights are process-lifetime constants.
-        let (medium, regular) = unsafe { (NSFontWeightMedium, NSFontWeightRegular) };
+        // SAFETY: AppKit's font weights and appearance names are process-lifetime constants.
+        let (semibold, medium, regular) = unsafe {
+            (
+                NSFontWeightSemibold,
+                NSFontWeightMedium,
+                NSFontWeightRegular,
+            )
+        };
         let root = Canvas::new(mtm, NSRect::ZERO, Some(pointer));
+        unsafe {
+            root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
+        }
+
+        // Legacy macOS 14-15 fallback vibrancy layer (hidden when macOS 26+ NSGlassEffectView is active).
+        let backdrop =
+            NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), NSRect::ZERO);
+        backdrop.setMaterial(NSVisualEffectMaterial::HUDWindow);
+        backdrop.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        backdrop.setState(NSVisualEffectState::Active);
+        unsafe {
+            backdrop
+                .setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
+        }
+        backdrop.setHidden(true);
+        attach(&root, &backdrop);
+
+        // True macOS 26+ Apple Liquid Glass views (NSGlassEffectViewStyleClear = 1) for authentic
+        // behind-window corner refraction & lensing on the floating island and bottom pill dock.
+        let body_glass = new_native_glass_view(ISLAND_RADIUS);
+        if let Some(glass) = &body_glass {
+            glass.setHidden(true);
+            attach(&root, glass);
+        }
+        let dock_glass = new_native_glass_view(DOCK_RADIUS);
+        if let Some(glass) = &dock_glass {
+            glass.setHidden(true);
+            attach(&root, glass);
+        }
+
+        // Dynamic Glass black-to-clear melt gradient / OLED surface and dock highlights over glass.
+        let chrome = Canvas::overlay(mtm, NSRect::ZERO);
+        attach(&root, &chrome);
+
         let notch_action = action.clone();
         let notch_button = ActionButton::new(mtm, "Open Agent Halo", None, move || {
             notch_action(Action::Open);
@@ -171,7 +289,7 @@ impl ShellView {
         let brand_icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::ZERO);
         let icon_data = NSData::with_bytes(APP_ICON_PNG);
         if let Some(image) = NSImage::initWithData(NSImage::alloc(), &icon_data) {
-            image.setSize(NSSize::new(18.0, 18.0));
+            image.setSize(NSSize::new(19.0, 19.0));
             brand_icon.setImage(Some(&image));
         }
         brand_icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
@@ -182,9 +300,9 @@ impl ShellView {
             &root,
             "Agent Halo",
             NSRect::ZERO,
-            13.0,
-            medium,
-            0xf2f3f5,
+            13.5,
+            semibold,
+            tokens::INK_PRIMARY,
             NSTextAlignment::Left,
         );
         let nav: Vec<_> = Surface::ALL
@@ -204,14 +322,14 @@ impl ShellView {
         let back = ActionButton::new(mtm, "Back", Some("chevron.left"), move || {
             back_action(Action::Back);
         });
-        back.tint(Some(&color(0xf2f3f5, 1.0)));
+        back.tint(Some(&color(tokens::INK_PRIMARY, 1.0)));
         back.setHidden(true);
         attach(&root, &back);
         let close_action = action.clone();
         let close = ActionButton::new(mtm, "Close panel", Some("xmark"), move || {
             close_action(Action::Close);
         });
-        close.tint(Some(&color(0xcfd0d4, 1.0)));
+        close.tint(Some(&color(tokens::INK_PRIMARY, 0.88)));
         attach(&root, &close);
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::ZERO);
@@ -225,7 +343,7 @@ impl ShellView {
         route_host.setHidden(true);
         attach(&root, &route_host);
         // This button belongs to the document during the two views that expose the Pet.
-        let surface = Rc::new(Cell::new(Surface::Focus));
+        let surface = Rc::new(Cell::new(Surface::Usage));
         let show_pet = ActionButton::new(mtm, "Show Pet", None, {
             let surface = surface.clone();
             move || {
@@ -252,6 +370,12 @@ impl ShellView {
         }
         Self {
             root,
+            backdrop,
+            body_glass,
+            dock_glass,
+            chrome,
+            mask_key: Cell::new(None),
+            finish: Cell::new(ShellFinish::default()),
             notch_button,
             ambient_left,
             ambient_right,
@@ -429,33 +553,258 @@ impl ShellView {
         self.apply_layout(self.layout.get());
     }
 
+    pub fn set_finish(&self, finish: ShellFinish) {
+        if self.finish.replace(finish) != finish {
+            self.mask_key.set(None);
+            self.apply_layout(self.layout.get());
+        }
+    }
+
     pub fn apply_layout(&self, layout: Layout) {
         self.layout.set(layout);
         let size = layout.size;
         let surface = self.surface.get();
-        let (background, _, signal) = surface.palette();
+        let (background, _, _) = surface.palette();
         let route = self.routes.borrow()[surface.index()].clone();
         let custom = route.is_some();
         let setup = surface == Surface::Setup;
+        let finish = self.finish.get();
         let width = size.width;
         let height = size.height;
-        let nav_y = layout.camera.height + 2.0;
-        let board_y = nav_y + NAV_HEIGHT + NAV_GAP;
-        let action_size = 28.0_f64.min(width / 7.0);
-        let first_x = (width - BOARD_INSET - action_size * 6.0).max(10.0);
-        let underline = first_x + action_size * (surface.index() as f64 + 0.5);
-        let tool_buttons = [first_x + action_size * 4.5, first_x + action_size * 5.5];
+        let drawing_expanded = layout.expanded || layout.reveal > 0.0;
+        let floating_island = finish == ShellFinish::DynamicGlass || !layout.hardware_notch;
+        let top_inset = if floating_island && drawing_expanded {
+            ISLAND_TOP_INSET * layout.reveal.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let dock_band = if drawing_expanded {
+            DOCK_BAND * layout.reveal.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let body_h = (height - dock_band - top_inset)
+            .max(layout.camera.height)
+            .min(height - top_inset);
+        let body_rect = rect(0.0, top_inset, width, body_h);
+        let shoulder = notch_shoulder(body_rect.size, layout.reveal);
+        let corner = notch_corner(body_rect.size);
+
+        let chrome_visible = drawing_expanded && layout.reveal > 0.45 && height > 80.0;
+        let chrome_alpha = ((layout.reveal - 0.45) / 0.55).clamp(0.0, 1.0);
+        let wide_dock = width >= WIDE_DOCK_THRESHOLD;
+
+        // Floating bottom pill dock geometry centered beneath the island/notch body.
+        let dock_y = (height - DOCK_HEIGHT).min(top_inset + body_h + DOCK_GAP);
+        let tool_y = dock_y + (DOCK_HEIGHT - TOOL_DIAMETER) / 2.0;
+        let tab_y = dock_y + (DOCK_HEIGHT - TAB_HEIGHT) / 2.0;
+        let (dock_rect, tab_frames, divider_x, gear_frame, back_frame, close_frame) = if setup {
+            let dock_w = SETUP_DOCK_WIDTH.min((width - 16.0).max(96.0));
+            let dock_x = (width - dock_w) / 2.0;
+            let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
+            let back = rect(dock_x + 5.0, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
+            let close = rect(
+                dock_x + dock_w - 5.0 - TOOL_DIAMETER,
+                tool_y,
+                TOOL_DIAMETER,
+                TOOL_DIAMETER,
+            );
+            (dock, [NSRect::ZERO; 4], None, NSRect::ZERO, back, close)
+        } else {
+            let tab_widths = if wide_dock {
+                TAB_WIDTHS
+            } else {
+                [COMPACT_TAB_WIDTH; 4]
+            };
+            let tabs_w: f64 = tab_widths.iter().sum();
+            let divider_section_w = DOCK_DIVIDER_GAP * 2.0 + DOCK_DIVIDER_W;
+            let tools_w = TOOL_DIAMETER * 2.0 + DOCK_TOOL_GAP;
+            let dock_w = DOCK_PAD_X * 2.0 + tabs_w + divider_section_w + tools_w;
+            let dock_x = (width - dock_w) / 2.0;
+            let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
+            let mut cursor = dock_x + DOCK_PAD_X;
+            let frames = tab_widths.map(|tab_w| {
+                let frame = rect(cursor, tab_y, tab_w, TAB_HEIGHT);
+                cursor += tab_w;
+                frame
+            });
+            let div_x = cursor + DOCK_DIVIDER_GAP;
+            cursor += divider_section_w;
+            let gear = rect(cursor, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
+            let close = rect(
+                cursor + TOOL_DIAMETER + DOCK_TOOL_GAP,
+                tool_y,
+                TOOL_DIAMETER,
+                TOOL_DIAMETER,
+            );
+            (dock, frames, Some(div_x), gear, NSRect::ZERO, close)
+        };
+        let mask_dock =
+            (chrome_visible && chrome_alpha > 0.001).then_some((dock_rect, chrome_alpha));
 
         self.root.setFrameSize(size);
-        let drawing_expanded = layout.expanded || layout.reveal > 0.0;
-        let chrome_visible = drawing_expanded && layout.reveal > 0.45 && height > board_y;
-        let chrome_alpha = ((layout.reveal - 0.45) / 0.55).clamp(0.0, 1.0);
-        let (shoulder, corner) = notch_curves(size);
+        let full_bounds = rect(0.0, 0.0, width, height);
+        self.backdrop.setFrame(full_bounds);
+        self.chrome.setFrame(full_bounds);
+
+        let want_glass = finish == ShellFinish::DynamicGlass
+            && layout.reveal > 0.01
+            && width > 2.0
+            && height > 2.0;
+        let using_native_glass = want_glass && self.body_glass.is_some();
+        let use_legacy_vibrancy = want_glass && !using_native_glass;
+
+        if let Some(glass) = &self.body_glass {
+            glass.setHidden(!using_native_glass);
+            if using_native_glass {
+                glass.setFrame(body_rect);
+                glass.setAlphaValue(layout.reveal.clamp(0.0, 1.0));
+                let radius = if layout.reveal <= 0.05 {
+                    (body_rect.size.height / 2.0).min(body_rect.size.width / 2.0)
+                } else {
+                    ISLAND_RADIUS
+                        .min(body_rect.size.height * 0.48)
+                        .min(body_rect.size.width * 0.25)
+                };
+                set_glass_corner_radius(glass, radius);
+            }
+        }
+        if let Some(glass) = &self.dock_glass {
+            let show_dock_glass = using_native_glass && chrome_visible && chrome_alpha > 0.001;
+            glass.setHidden(!show_dock_glass);
+            if show_dock_glass {
+                glass.setFrame(dock_rect);
+                glass.setAlphaValue(chrome_alpha);
+                set_glass_corner_radius(glass, DOCK_RADIUS);
+            }
+        }
+
+        self.backdrop.setHidden(!use_legacy_vibrancy);
+        if use_legacy_vibrancy {
+            self.backdrop.setAlphaValue(layout.reveal.clamp(0.0, 1.0));
+            let key = MaskKey::from(
+                size,
+                layout.camera,
+                layout.reveal,
+                mask_dock.map(|(rect, _)| rect),
+                mask_dock.map_or(0.0, |(_, alpha)| alpha),
+                finish,
+                floating_island,
+            );
+            if self.mask_key.get() != Some(key) {
+                self.mask_key.set(Some(key));
+                self.backdrop.setMaskImage(Some(&notch_mask_image(
+                    size,
+                    layout.camera,
+                    layout.reveal,
+                    floating_island,
+                    mask_dock,
+                )));
+            }
+        }
+
         let ambient = self.ambient.borrow();
         let tone = ambient.as_ref().map(|ambient| ambient.tone.light_signal());
+
+        // Root paints transparent clear + smooth cross-fade of pitch-black collapsed silhouette
+        // underneath vibrancy so expand/collapse transitions never flash transparent.
         self.root.paint(Box::new(move |bounds| {
             clear(bounds);
-            draw_notch(bounds, layout.camera, layout.reveal);
+            let solid_alpha = (1.0 - layout.reveal).clamp(0.0, 1.0);
+            if solid_alpha > 0.001 {
+                let path = shell_body_path(body_rect, layout.reveal, floating_island);
+                color(tokens::SHELL_COLLAPSED_BG, solid_alpha).setFill();
+                path.fill();
+            }
+        }));
+
+        let content_x = if floating_island {
+            16.0
+        } else {
+            shoulder + 6.0
+        };
+        let content_y = top_inset
+            + if layout.hardware_notch && surface != Surface::Usage {
+                (layout.camera.height + 6.0 - top_inset).max(16.0)
+            } else {
+                14.0
+            };
+        let content_w = (width - 2.0 * content_x).max(0.0);
+        let content_h = (top_inset + body_h - content_y - 14.0).max(0.0);
+        let content_frame = rect(content_x, content_y, content_w, content_h);
+
+        // Chrome overlay paints either the Droppy Floating Dynamic Island (all 4 corners rounded,
+        // pitch-black top melting smoothly to 0.0 clear Liquid Glass below) or OLED Black notch,
+        // plus the floating bottom pill dock highlights.
+        let active_tab_frame = (!setup)
+            .then(|| tab_frames.get(surface.index()).copied())
+            .flatten();
+        let paint_expanded = layout.reveal > 0.01 && width > 2.0 && height > 2.0;
+        self.chrome.paint(Box::new(move |_bounds| {
+            if paint_expanded {
+                let body_path = shell_body_path(body_rect, layout.reveal, floating_island);
+                let lower_rim = island_lower_rim_path(body_rect, layout.reveal, floating_island);
+                match finish {
+                    ShellFinish::DynamicGlass => {
+                        NSGraphicsContext::saveGraphicsState_class();
+                        body_path.addClip();
+                        let c_top = color(
+                            tokens::SHELL_TOP_BG,
+                            tokens::SHELL_GLASS_TOP_ALPHA * layout.reveal,
+                        );
+                        let c_mid = color(
+                            tokens::SHELL_TOP_BG,
+                            tokens::SHELL_GLASS_MID_ALPHA * layout.reveal,
+                        );
+                        let c_bot = color(
+                            tokens::SHELL_BG,
+                            if using_native_glass {
+                                tokens::SHELL_GLASS_ALPHA * layout.reveal
+                            } else {
+                                0.34 * layout.reveal
+                            },
+                        );
+                        let colors = NSArray::from_slice(&[&*c_top, &*c_top, &*c_mid, &*c_bot]);
+                        if let Some(gradient) =
+                            NSGradient::initWithColors(NSGradient::alloc(), &colors)
+                        {
+                            gradient.drawFromPoint_toPoint_options(
+                                NSPoint::new(body_rect.origin.x, body_rect.origin.y),
+                                NSPoint::new(
+                                    body_rect.origin.x,
+                                    body_rect.origin.y + body_rect.size.height,
+                                ),
+                                NSGradientDrawingOptions::empty(),
+                            );
+                        } else {
+                            c_top.setFill();
+                            body_path.fill();
+                        }
+                        if !using_native_glass {
+                            // Legacy vibrancy fallback draws a manual glass rim; native
+                            // NSGlassEffectView renders Apple's real specular refractive rim.
+                            let rim_alpha = 0.14 * layout.reveal;
+                            body_path.setLineWidth(2.0);
+                            color(tokens::BORDER_RGB, rim_alpha * 0.45).setStroke();
+                            body_path.stroke();
+                            lower_rim.setLineWidth(2.0);
+                            color(tokens::BORDER_RGB, rim_alpha).setStroke();
+                            lower_rim.stroke();
+                        }
+                        NSGraphicsContext::restoreGraphicsState_class();
+                    }
+                    ShellFinish::OledBlack => {
+                        color(tokens::SHELL_OLED_BG, layout.reveal.clamp(0.0, 1.0)).setFill();
+                        body_path.fill();
+                        NSGraphicsContext::saveGraphicsState_class();
+                        body_path.addClip();
+                        lower_rim.setLineWidth(2.0);
+                        color(tokens::BORDER_RGB, 0.06 * layout.reveal).setStroke();
+                        lower_rim.stroke();
+                        NSGraphicsContext::restoreGraphicsState_class();
+                    }
+                }
+            }
             if !chrome_visible {
                 if let Some(tone) = tone {
                     let dot_x = width / 2.0 - layout.camera.width / 2.0 - 8.0;
@@ -465,35 +814,76 @@ impl ShellView {
                 }
                 return;
             }
-            if setup || !custom {
-                round_rect(
-                    rect(
-                        BOARD_INSET,
-                        board_y,
-                        width - 2.0 * BOARD_INSET,
-                        height - board_y - BOARD_INSET,
-                    ),
-                    16.0,
+            if !custom {
+                dp::draw_glass_card(
+                    content_frame,
+                    tokens::RADIUS_CARD,
                     background,
-                    chrome_alpha,
+                    tokens::CARD_GLASS_ALPHA * chrome_alpha,
                 );
             }
-            for x in tool_buttons.into_iter().skip(usize::from(setup)) {
-                round_rect(
-                    rect(x - 12.0, nav_y + 4.0, 24.0, 24.0),
-                    12.0,
-                    0xffffff,
-                    0.11,
-                );
+            // Floating bottom pill dock capsule.
+            match finish {
+                ShellFinish::DynamicGlass => {
+                    let dock_fill_alpha = if using_native_glass {
+                        tokens::DOCK_GLASS_ALPHA
+                    } else {
+                        0.56
+                    };
+                    dp::fill_rounded(
+                        dock_rect,
+                        DOCK_RADIUS,
+                        tokens::DOCK_GLASS_BG,
+                        dock_fill_alpha * chrome_alpha,
+                    );
+                    if !using_native_glass {
+                        dp::stroke_rounded(
+                            dock_rect,
+                            DOCK_RADIUS,
+                            tokens::BORDER_RGB,
+                            0.20 * chrome_alpha,
+                            1.0,
+                        );
+                    }
+                }
+                ShellFinish::OledBlack => {
+                    dp::fill_rounded(
+                        dock_rect,
+                        DOCK_RADIUS,
+                        tokens::DOCK_OLED_BG,
+                        tokens::DOCK_OLED_ALPHA * chrome_alpha,
+                    );
+                    dp::stroke_rounded(
+                        dock_rect,
+                        DOCK_RADIUS,
+                        tokens::BORDER_RGB,
+                        0.10 * chrome_alpha,
+                        1.0,
+                    );
+                }
             }
-            if surface != Surface::Setup {
-                round_rect(
-                    rect(underline - 6.0, nav_y + 28.0, 12.0, 2.0),
-                    1.0,
-                    signal,
-                    1.0,
-                );
+            if !setup {
+                if let Some(active) = active_tab_frame {
+                    dp::draw_glass_capsule(active, 0.18 * chrome_alpha, 0.14 * chrome_alpha);
+                }
+                if let Some(div_x) = divider_x {
+                    dp::fill_rounded(
+                        rect(
+                            div_x,
+                            dock_y + (DOCK_HEIGHT - DOCK_DIVIDER_H) / 2.0,
+                            DOCK_DIVIDER_W,
+                            DOCK_DIVIDER_H,
+                        ),
+                        0.5,
+                        tokens::BORDER_RGB,
+                        0.16 * chrome_alpha,
+                    );
+                }
+                dp::draw_glass_capsule(gear_frame, 0.10 * chrome_alpha, 0.12 * chrome_alpha);
+            } else {
+                dp::draw_glass_capsule(back_frame, 0.10 * chrome_alpha, 0.12 * chrome_alpha);
             }
+            dp::draw_glass_capsule(close_frame, 0.10 * chrome_alpha, 0.12 * chrome_alpha);
         }));
 
         self.notch_button.setHidden(drawing_expanded);
@@ -516,8 +906,6 @@ impl ShellView {
             },
             |ambient| &ambient.secondary,
         );
-        // The bottom curve reaches its full inset below the text baseline.
-        // Contain the whole line within the narrowest part of the silhouette.
         let edge = shoulder + corner;
         let label_y = height / 2.0 - 7.0;
         self.ambient_left.setStringValue(&NSString::from_str(left));
@@ -536,57 +924,52 @@ impl ShellView {
         self.ambient_left.setHidden(drawing_expanded);
         self.ambient_right.setHidden(drawing_expanded);
 
+        // Hide brand header in normal tabs; show "Setup" centered only inside the Setup dock pill.
+        self.brand_icon.setHidden(true);
+        self.brand.setHidden(!chrome_visible || !setup);
+        self.brand.setAlphaValue(chrome_alpha);
+        self.brand.setStringValue(ns_string!("Setup"));
+        self.brand.setAlignment(NSTextAlignment::Center);
+        let setup_label_x = back_frame.origin.x + back_frame.size.width + 4.0;
+        let setup_label_w = (close_frame.origin.x - 4.0 - setup_label_x).max(0.0);
+        self.brand
+            .setFrame(rect(setup_label_x, dock_y + 8.0, setup_label_w, 18.0));
+
         self.back.setHidden(!chrome_visible || !setup);
         self.back.setAlphaValue(chrome_alpha);
-        self.back
-            .setFrame(rect(BOARD_INSET + 2.0, nav_y, 28.0, NAV_HEIGHT));
-        let show_brand = chrome_visible && (setup || first_x >= 132.0);
-        self.brand_icon.setHidden(!show_brand || setup);
-        self.brand_icon.setAlphaValue(chrome_alpha);
-        self.brand_icon
-            .setFrame(rect(BOARD_INSET + 2.0, nav_y + 7.0, 18.0, 18.0));
-        self.brand.setStringValue(if setup {
-            ns_string!("Setup")
-        } else {
-            ns_string!("Agent Halo")
-        });
-        self.brand.setHidden(!show_brand);
-        self.brand.setAlphaValue(chrome_alpha);
-        self.brand.setFrame(rect(
-            BOARD_INSET + if setup { 35.0 } else { 25.0 },
-            nav_y + 8.0,
-            105.0,
-            18.0,
-        ));
-        for (index, button) in self.nav.iter().enumerate() {
-            button.setFrame(rect(
-                first_x + index as f64 * action_size,
-                nav_y,
-                action_size,
-                31.0,
-            ));
+        self.back.setFrame(back_frame);
+
+        // 4 primary tabs inside the floating bottom pill dock.
+        for (index, button) in self.nav.iter().take(4).enumerate() {
+            button.setFrame(tab_frames[index]);
             button.setHidden(!chrome_visible || setup);
             button.setAlphaValue(chrome_alpha);
             let selected = Surface::ALL[index] == surface;
             button.setAccessibilitySelected(selected);
-            button.tint(Some(&color(if selected { signal } else { 0xcfd0d4 }, 1.0)));
+            let ink = if selected {
+                tokens::INK_PRIMARY
+            } else {
+                tokens::INK_SECONDARY
+            };
+            button.set_tab_presentation(wide_dock, selected, ink);
         }
-        self.close
-            .setFrame(rect(first_x + 5.0 * action_size, nav_y, action_size, 31.0));
+
+        // Settings gear circular button inside the floating dock (index 4 = Surface::Setup).
+        if let Some(gear) = self.nav.get(4) {
+            gear.setFrame(gear_frame);
+            gear.setHidden(!chrome_visible || setup);
+            gear.setAlphaValue(chrome_alpha);
+            gear.setAccessibilitySelected(setup);
+            gear.tint(Some(&color(tokens::INK_PRIMARY, 0.88)));
+        }
+
+        self.close.setFrame(close_frame);
         self.close.setHidden(!chrome_visible);
         self.close.setAlphaValue(chrome_alpha);
+
         if layout.expanded && chrome_visible && layout.settled {
             if let Some(route) = route {
-                self.mount(
-                    surface,
-                    route,
-                    rect(
-                        BOARD_INSET,
-                        board_y,
-                        width - 2.0 * BOARD_INSET,
-                        height - board_y - BOARD_INSET,
-                    ),
-                );
+                self.mount(surface, route, content_frame);
             } else {
                 self.unmount();
             }
@@ -595,10 +978,10 @@ impl ShellView {
         }
 
         self.scroll.setFrame(rect(
-            BOARD_INSET + 5.0,
-            board_y + 6.0,
-            width - 2.0 * BOARD_INSET - 10.0,
-            height - board_y - BOARD_INSET - 12.0,
+            content_x + 5.0,
+            content_y + 6.0,
+            (content_w - 10.0).max(0.0),
+            (content_h - 12.0).max(0.0),
         ));
         self.scroll.setHidden(!chrome_visible || custom);
         self.scroll.setAlphaValue(chrome_alpha);
@@ -615,11 +998,7 @@ impl ShellView {
         self.rendered_board_width.set(width);
         let surface = self.surface.get();
         let (_, ink, _) = surface.palette();
-        let outline = if matches!(surface, Surface::Runtime | Surface::Services) {
-            0xffffff
-        } else {
-            0x000000
-        };
+        let outline = tokens::BORDER_RGB;
         let board = self.board.borrow();
         let document = Canvas::new(self.root.mtm(), NSRect::ZERO, None);
         let inset = BOARD_SCROLL_INSET;
@@ -741,86 +1120,182 @@ impl ShellView {
         document.setFrame(rect(0.0, 0.0, width, y + 8.0));
         document.paint(Box::new(move |_| {
             for frame in &cards {
-                round_rect(*frame, 9.0, outline, 0.09);
+                round_rect(*frame, 10.0, outline, 0.08);
             }
         }));
         self.scroll.setDocumentView(Some(&document));
     }
 }
 
-fn notch_curves(size: NSSize) -> (f64, f64) {
-    (
-        10.0_f64.min(size.height * 0.44).min(size.width / 4.0),
-        20.0_f64.min(size.height * 0.53).min(size.width / 4.0),
-    )
+fn notch_shoulder(size: NSSize, reveal: f64) -> f64 {
+    let target = 9.0 + (16.0 - 9.0) * reveal.clamp(0.0, 1.0);
+    target.min(size.height * 0.40).min(size.width / 5.0)
 }
 
-fn draw_notch(bounds: NSRect, camera: NSSize, reveal: f64) {
-    let (w, h) = (bounds.size.width, bounds.size.height);
-    let (shoulder, corner) = notch_curves(bounds.size);
-    let path = NSBezierPath::bezierPath();
-    let p = NSPoint::new;
-    let inset = ((w - camera.width) / 2.0 * reveal).max(0.0);
-    let ledge = camera.height * reveal;
-    let neck = inset.min(shoulder);
-    let curved_top = inset > shoulder * 3.0 && h > ledge + shoulder + corner;
-    if curved_top {
-        path.moveToPoint(p(inset, 0.0));
-        path.lineToPoint(p(w - inset, 0.0));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(w - inset + neck, ledge),
-            p(w - inset, ledge),
-            p(w - inset, ledge),
-        );
-        path.lineToPoint(p(w - shoulder * 2.0, ledge));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(w - shoulder, ledge + shoulder),
-            p(w - shoulder, ledge),
-            p(w - shoulder, ledge + shoulder * 0.48),
-        );
+fn notch_corner(size: NSSize) -> f64 {
+    tokens::RADIUS_SHELL
+        .min(size.height * 0.48)
+        .min(size.width / 4.0)
+}
+
+/// Floating 4-rounded-corner Dynamic Island (Droppy Dynamic Glass / unnotched displays)
+/// or seamless concave top-fillet notch (OLED Black on notched MacBooks).
+fn shell_body_path(
+    body_rect: NSRect,
+    reveal: f64,
+    floating_island: bool,
+) -> Retained<NSBezierPath> {
+    if floating_island {
+        let radius = if reveal <= 0.05 {
+            (body_rect.size.height / 2.0).min(body_rect.size.width / 2.0)
+        } else {
+            ISLAND_RADIUS
+                .min(body_rect.size.height * 0.48)
+                .min(body_rect.size.width * 0.25)
+        };
+        dp::rounded_path(body_rect, radius)
     } else {
-        path.moveToPoint(p(0.0, 0.0));
-        path.lineToPoint(p(w, 0.0));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(w - shoulder, shoulder),
-            p(w - shoulder, 0.0),
-            p(w - shoulder, shoulder * 0.48),
-        );
+        notch_body_path(body_rect, reveal)
     }
+}
+
+/// True concave top-fillet notch silhouette flush to the top screen edge (OLED Black on notched MacBooks).
+fn notch_body_path(body_rect: NSRect, reveal: f64) -> Retained<NSBezierPath> {
+    let ox = body_rect.origin.x;
+    let oy = body_rect.origin.y;
+    let w = body_rect.size.width;
+    let h = body_rect.size.height;
+    let shoulder = notch_shoulder(body_rect.size, reveal);
+    let corner = notch_corner(body_rect.size);
+    let path = NSBezierPath::bezierPath();
+    let p = |x: f64, y: f64| NSPoint::new(ox + x, oy + y);
+    path.moveToPoint(p(0.0, 0.0));
+    path.lineToPoint(p(w, 0.0));
+    path.curveToPoint_controlPoint1_controlPoint2(
+        p(w - shoulder, shoulder),
+        p(w - shoulder * 0.55, 0.0),
+        p(w - shoulder, shoulder * 0.45),
+    );
     path.lineToPoint(p(w - shoulder, h - corner));
     path.curveToPoint_controlPoint1_controlPoint2(
         p(w - shoulder - corner, h),
-        p(w - shoulder, h - corner * 0.42),
-        p(w - shoulder - corner * 0.42, h),
+        p(w - shoulder, h - corner * 0.45),
+        p(w - shoulder - corner * 0.45, h),
     );
     path.lineToPoint(p(shoulder + corner, h));
     path.curveToPoint_controlPoint1_controlPoint2(
         p(shoulder, h - corner),
-        p(shoulder + corner * 0.42, h),
-        p(shoulder, h - corner * 0.42),
+        p(shoulder + corner * 0.45, h),
+        p(shoulder, h - corner * 0.45),
     );
-    if curved_top {
-        path.lineToPoint(p(shoulder, ledge + shoulder));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(shoulder * 2.0, ledge),
-            p(shoulder, ledge + shoulder * 0.48),
-            p(shoulder, ledge),
-        );
-        path.lineToPoint(p(inset - neck, ledge));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(inset, 0.0),
-            p(inset, ledge),
-            p(inset, ledge),
-        );
-    } else {
-        path.lineToPoint(p(shoulder, shoulder));
-        path.curveToPoint_controlPoint1_controlPoint2(
-            p(0.0, 0.0),
-            p(shoulder, shoulder * 0.48),
-            p(shoulder, 0.0),
-        );
-    }
+    path.lineToPoint(p(shoulder, shoulder));
+    path.curveToPoint_controlPoint1_controlPoint2(
+        p(0.0, 0.0),
+        p(shoulder, shoulder * 0.45),
+        p(shoulder * 0.55, 0.0),
+    );
     path.closePath();
-    color(0x000000, 1.0).setFill();
-    path.fill();
+    path
+}
+
+/// Open lower-U specular rim path (lower sides + bottom corners only).
+fn island_lower_rim_path(
+    body_rect: NSRect,
+    reveal: f64,
+    floating_island: bool,
+) -> Retained<NSBezierPath> {
+    let ox = body_rect.origin.x;
+    let oy = body_rect.origin.y;
+    let w = body_rect.size.width;
+    let h = body_rect.size.height;
+    let shoulder = if floating_island {
+        0.0
+    } else {
+        notch_shoulder(body_rect.size, reveal)
+    };
+    let corner = if floating_island {
+        ISLAND_RADIUS.min(h * 0.48).min(w * 0.25)
+    } else {
+        notch_corner(body_rect.size)
+    };
+    let rim_start_y = (h * 0.44).max(shoulder + 10.0).min((h - corner).max(0.0));
+    let path = NSBezierPath::bezierPath();
+    let p = |x: f64, y: f64| NSPoint::new(ox + x, oy + y);
+    path.moveToPoint(p(w - shoulder, rim_start_y));
+    path.lineToPoint(p(w - shoulder, h - corner));
+    path.curveToPoint_controlPoint1_controlPoint2(
+        p(w - shoulder - corner, h),
+        p(w - shoulder, h - corner * 0.45),
+        p(w - shoulder - corner * 0.45, h),
+    );
+    path.lineToPoint(p(shoulder + corner, h));
+    path.curveToPoint_controlPoint1_controlPoint2(
+        p(shoulder, h - corner),
+        p(shoulder + corner * 0.45, h),
+        p(shoulder, h - corner * 0.45),
+    );
+    path.lineToPoint(p(shoulder, rim_start_y));
+    path
+}
+
+fn notch_mask_image(
+    size: NSSize,
+    camera: NSSize,
+    reveal: f64,
+    floating_island: bool,
+    dock_rect: Option<(NSRect, f64)>,
+) -> Retained<NSImage> {
+    let handler = RcBlock::new(move |dst: NSRect| {
+        let dock_band = DOCK_BAND * reveal.clamp(0.0, 1.0);
+        let top_inset = if floating_island {
+            ISLAND_TOP_INSET * reveal.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let body_h = (dst.size.height - dock_band - top_inset)
+            .max(camera.height)
+            .min(dst.size.height - top_inset);
+        let body_path = shell_body_path(
+            rect(0.0, top_inset, dst.size.width, body_h),
+            reveal,
+            floating_island,
+        );
+        color(0x000000, 1.0).setFill();
+        body_path.fill();
+        if let Some((dock, dock_alpha)) = dock_rect {
+            color(0x000000, dock_alpha.clamp(0.0, 1.0)).setFill();
+            dp::rounded_path(dock, DOCK_RADIUS).fill();
+        }
+        Bool::YES
+    });
+    // SAFETY: `imageWithSize:flipped:drawingHandler:` executes the block synchronously on draw.
+    NSImage::imageWithSize_flipped_drawingHandler(size, true, &handler)
+}
+
+/// Instantiate macOS 26+ public `NSGlassEffectView` (`NSGlassEffectViewStyleClear = 1`) for authentic
+/// Liquid Glass behind-window refraction & lensing, returning `None` on older macOS releases.
+fn new_native_glass_view(corner_radius: f64) -> Option<Retained<NSView>> {
+    let cls = AnyClass::get(c"NSGlassEffectView")?;
+    // SAFETY: `NSGlassEffectView` is a public `NSView` subclass on macOS 26+ with designated
+    // `initWithFrame:`, `setStyle:` (`NSGlassEffectViewStyle`: 0 = Regular, 1 = Clear),
+    // `setCornerRadius:` (`CGFloat`), and `setTintColor:` (`NSColor?`).
+    unsafe {
+        let alloc: *mut objc2::runtime::AnyObject = msg_send![cls, alloc];
+        let raw: *mut NSView = msg_send![alloc, initWithFrame: NSRect::ZERO];
+        let view = Retained::from_raw(raw)?;
+        view.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref());
+        let clear_style: isize = 1;
+        let _: () = msg_send![&*view, setStyle: clear_style];
+        let _: () = msg_send![&*view, setCornerRadius: corner_radius];
+        let none_color: Option<&objc2_app_kit::NSColor> = None;
+        let _: () = msg_send![&*view, setTintColor: none_color];
+        Some(view)
+    }
+}
+
+fn set_glass_corner_radius(view: &NSView, corner_radius: f64) {
+    // SAFETY: Caller only passes a live `NSGlassEffectView` instance created by `new_native_glass_view`.
+    unsafe {
+        let _: () = msg_send![view, setCornerRadius: corner_radius];
+    }
 }

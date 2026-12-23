@@ -1,15 +1,16 @@
 use std::cell::Cell;
 
-use halo_focus::TimerStatus;
+use halo_design::{paint, tokens};
+use halo_focus::{PomodoroPhase, TimerStatus};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityStaticTextRole, NSBezierPath, NSTextAlignment, NSTextField,
-    NSView,
+    NSAccessibility, NSAccessibilityStaticTextRole, NSFont, NSFontWeightBold, NSTextAlignment,
+    NSTextField, NSView,
 };
 use objc2_foundation::{NSRect, NSString};
 
-use crate::native::{ACCENT, ACCENT_INK, Canvas, color, label, note, place_note, rect, round_rect};
+use crate::native::{Canvas, color, label, note, place_note, rect, round_rect};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum BadgeTone {
@@ -17,6 +18,17 @@ enum BadgeTone {
     Running,
     Paused,
     Complete,
+}
+
+impl BadgeTone {
+    fn dot_rgb(self) -> Option<u32> {
+        match self {
+            Self::Ready => None,
+            Self::Running => Some(tokens::STATUS_HEALTHY),
+            Self::Paused => Some(tokens::STATUS_WARNING),
+            Self::Complete => Some(tokens::ACCENT_ANTIGRAVITY),
+        }
+    }
 }
 
 fn accessible_text(field: &NSTextField, id: &str) {
@@ -45,34 +57,30 @@ define_class!(
     struct BadgeView;
 
     impl BadgeView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool { true }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let tone = self.ivars().get();
-            let (width, height) = (self.bounds().size.width, self.bounds().size.height);
-            let (fill, alpha, radius) = match tone {
-                BadgeTone::Ready => (ACCENT_INK, 0.34, height / 2.0),
-                BadgeTone::Running => (ACCENT, 1.0, height / 2.0),
-                BadgeTone::Paused => (ACCENT_INK, 1.0, height / 2.0),
-                BadgeTone::Complete => (ACCENT_INK, 1.0, 3.0),
+            let bounds = self.bounds();
+            let (fill, alpha) = match tone {
+                BadgeTone::Ready => (tokens::PILL_DARK_BG, 0.90),
+                BadgeTone::Running => (tokens::STATUS_HEALTHY, 0.14),
+                BadgeTone::Paused => (tokens::STATUS_WARNING, 0.14),
+                BadgeTone::Complete => (tokens::ACCENT_ANTIGRAVITY, 0.18),
             };
-            round_rect(self.bounds(), radius, fill, alpha);
-            if tone == BadgeTone::Running || width < 5.0 {
-                return;
-            }
-            let outline = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-                rect(0.5, 0.5, width - 1.0, height - 1.0),
-                radius - 0.5, radius - 0.5,
-            );
-            outline.setLineWidth(1.0);
-            if tone == BadgeTone::Paused {
-                let dash = [2.0, 2.0];
-                // SAFETY: The two CGFloat dash lengths are valid for the duration of the call.
-                unsafe { outline.setLineDash_count_phase(dash.as_ptr(), 2, 0.0) };
-            }
-            color(ACCENT, if tone == BadgeTone::Ready { 0.18 } else { 1.0 }).setStroke();
-            outline.stroke();
-            if tone == BadgeTone::Complete {
-                NSBezierPath::strokeRect(rect(2.5, 2.5, width - 5.0, height - 5.0));
+            paint::draw_dark_pill(bounds, fill, alpha);
+            if let Some(dot) = tone.dot_rgb()
+                && bounds.size.width > 20.0
+            {
+                let d = 5.5;
+                round_rect(
+                    rect(8.0, (bounds.size.height - d) / 2.0, d, d),
+                    d / 2.0,
+                    dot,
+                    0.98,
+                );
             }
         }
     }
@@ -89,7 +97,7 @@ impl StatusBadge {
         // SAFETY: NSView's designated initializer.
         let view: Retained<BadgeView> =
             unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
-        let text = label(&view, "", 10.0, true, ACCENT);
+        let text = label(&view, "", 10.5, true, tokens::INK_SECONDARY);
         text.setAlignment(NSTextAlignment::Center);
         accessible_text(&text, id);
         view.setHidden(true);
@@ -108,30 +116,158 @@ impl StatusBadge {
         let changed = set_text(&self.text, title);
         self.view.setHidden(false);
         if self.view.ivars().replace(tone) != tone {
-            let ink = if tone == BadgeTone::Running {
-                ACCENT_INK
-            } else {
-                ACCENT
+            let ink = match tone {
+                BadgeTone::Ready => tokens::INK_SECONDARY,
+                BadgeTone::Running | BadgeTone::Paused | BadgeTone::Complete => tokens::INK_PRIMARY,
             };
-            self.text.setTextColor(Some(&color(ink, 1.0)));
+            self.text.setTextColor(Some(&color(ink, 0.94)));
             self.view.setNeedsDisplay(true);
         }
         changed
     }
 
-    pub(crate) fn place(&self, right: f64, y: f64, capacity: f64) -> f64 {
-        let width = if self.view.isHidden() {
-            0.0
+    pub(crate) fn measured_width(&self, capacity: f64) -> f64 {
+        if self.view.isHidden() {
+            return 0.0;
+        }
+        let dot_space = if self.view.ivars().get().dot_rgb().is_some() {
+            12.0
         } else {
-            self.text
-                .cell()
-                .map_or(0.0, |cell| cell.cellSize().width + 12.0)
-                .ceil()
-                .min(capacity)
+            0.0
         };
-        self.view.setFrame(rect(right - width, y, width, 19.0));
-        self.text.setFrame(rect(4.0, 1.0, width - 8.0, 16.0));
-        right - width
+        self.text
+            .cell()
+            .map_or(0.0, |cell| cell.cellSize().width + 18.0 + dot_space)
+            .ceil()
+            .min(capacity)
+    }
+
+    pub(crate) fn place_leading(&self, x: f64, y: f64, max_width: f64) -> f64 {
+        let width = self.measured_width(max_width);
+        let height = 20.0;
+        let has_dot = self.view.ivars().get().dot_rgb().is_some();
+        self.view.setFrame(rect(x, y, width, height));
+        let left = if has_dot { 16.0 } else { 6.0 };
+        self.text
+            .setFrame(rect(left, 2.0, (width - left - 6.0).max(0.0), 16.0));
+        width
+    }
+
+    pub(crate) fn place_centered(&self, center_x: f64, y: f64, max_width: f64) {
+        let width = self.measured_width(max_width);
+        self.place_leading(center_x - width / 2.0, y, max_width);
+    }
+
+    pub(crate) fn place_trailing(&self, right_x: f64, y: f64, max_width: f64) {
+        let width = self.measured_width(max_width);
+        self.place_leading(right_x - width, y, max_width);
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct PhaseState {
+    is_break: bool,
+    status: TimerStatus,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentHaloFocusPhaseBadge"]
+    #[ivars = Cell<PhaseState>]
+    struct PhaseBadgeView;
+
+    impl PhaseBadgeView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool { true }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let state = self.ivars().get();
+            let bounds = self.bounds();
+            let fill = if state.is_break {
+                tokens::ACTION_MINT_BG
+            } else {
+                tokens::ACTION_AMBER_BG
+            };
+            paint::draw_dark_pill(bounds, fill, 0.98);
+            let dot = match state.status {
+                TimerStatus::Idle => None,
+                TimerStatus::Running => Some(if state.is_break {
+                    tokens::ACCENT_STOPWATCH
+                } else {
+                    tokens::INK_PRIMARY
+                }),
+                TimerStatus::Paused => Some(0xfde68a),
+            };
+            if let Some(dot_rgb) = dot
+                && bounds.size.width > 24.0
+            {
+                let d = 5.5;
+                round_rect(
+                    rect(8.5, (bounds.size.height - d) / 2.0, d, d),
+                    d / 2.0,
+                    dot_rgb,
+                    0.96,
+                );
+            }
+        }
+    }
+);
+
+pub(crate) struct PhaseBadge {
+    view: Retained<PhaseBadgeView>,
+    text: Retained<NSTextField>,
+}
+
+impl PhaseBadge {
+    pub(crate) fn new(parent: &NSView, id: &str) -> Self {
+        let view = PhaseBadgeView::alloc(parent.mtm()).set_ivars(Cell::new(PhaseState {
+            is_break: false,
+            status: TimerStatus::Idle,
+        }));
+        // SAFETY: NSView's designated initializer.
+        let view: Retained<PhaseBadgeView> =
+            unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO] };
+        let text = label(&view, "Focus", 11.0, true, tokens::INK_PRIMARY);
+        // SAFETY: AppKit's font weight is a process-lifetime constant.
+        text.setFont(Some(&NSFont::systemFontOfSize_weight(11.0, unsafe {
+            NSFontWeightBold
+        })));
+        text.setAlignment(NSTextAlignment::Center);
+        accessible_text(&text, id);
+        parent.addSubview(&view);
+        Self { view, text }
+    }
+
+    pub(crate) fn update(&self, phase: PomodoroPhase, status: TimerStatus) -> bool {
+        let changed = set_text(&self.text, phase.label());
+        let next = PhaseState {
+            is_break: phase != PomodoroPhase::Focus,
+            status,
+        };
+        if self.view.ivars().replace(next) != next {
+            self.view.setNeedsDisplay(true);
+            return true;
+        }
+        changed
+    }
+
+    pub(crate) fn place(&self, x: f64, y: f64, max_width: f64) -> f64 {
+        let has_dot = self.view.ivars().get().status != TimerStatus::Idle;
+        let dot_space = if has_dot { 11.0 } else { 0.0 };
+        let width = self
+            .text
+            .cell()
+            .map_or(52.0, |cell| cell.cellSize().width + 18.0 + dot_space)
+            .ceil()
+            .min(max_width.max(32.0));
+        let height = 22.0;
+        self.view.setFrame(rect(x, y, width, height));
+        let left = if has_dot { 16.5 } else { 6.0 };
+        self.text
+            .setFrame(rect(left, 3.0, (width - left - 6.0).max(0.0), 16.0));
+        width
     }
 }
 
@@ -142,9 +278,16 @@ pub(crate) struct ErrorNotice {
 
 impl ErrorNotice {
     pub(crate) fn new(parent: &NSView) -> Self {
-        let view = Canvas::new(parent.mtm(), Some(ACCENT), 7.0);
+        let view = Canvas::callout(
+            parent.mtm(),
+            tokens::STATUS_DANGER,
+            0.14,
+            tokens::STATUS_DANGER,
+            0.38,
+            tokens::RADIUS_WELL,
+        );
         let text = note(&view);
-        text.setTextColor(Some(&color(ACCENT_INK, 1.0)));
+        text.setTextColor(Some(&color(0xfca5a5, 1.0)));
         accessible_text(&text, "focus-pomodoro-notification");
         view.setHidden(true);
         parent.addSubview(&view);

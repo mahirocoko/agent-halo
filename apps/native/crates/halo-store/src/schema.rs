@@ -48,6 +48,7 @@ setting_keys! {
     DisplayPreference => "display-preference.json",
     PetPosition => "pet-window-state.json",
     BatterySleep => "battery-sleep-preference.json",
+    ShellFinish => "agent-halo.shell-finish",
 }
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -386,5 +387,6 @@ pub(crate) fn valid(key: SettingKey, value: &Value) -> bool {
                     .as_u64()
                     .is_some_and(|percent| (1..=100).contains(&percent))
         }),
+        ShellFinish => one_of(value, &["dynamic-glass", "oled-black"]),
     }
 }

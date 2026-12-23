@@ -7,6 +7,9 @@ publish = false
 [workspace]
 resolver = "3"
 
+[dependencies]
+halo-design = { path = "../halo-design" }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 halo-system = { path = "../halo-system" }
 serde = { version = "1", features = ["derive"] }

@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use halo_design::{paint as dp, tokens};
 use objc2::rc::Retained;
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
@@ -9,8 +10,6 @@ use objc2_app_kit::{
 use objc2_foundation::{NSObject, NSPoint, NSRect};
 
 use super::controls::rect;
-
-const DETAIL_TINT: f64 = 0.11;
 
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
@@ -30,18 +29,26 @@ define_class!(
         fn draw(&self, _: NSRect) {
             let bounds = self.bounds();
             if bounds.size.height <= 4.0 { return; }
-            let tint = if self.ivars().get() { DETAIL_TINT } else { 0.0 };
-            // The shell supplies the opaque Setup parchment (0xf0d49a).
-            let channel = |component: f64| component / 255.0 * (1.0 - tint) + tint;
-            let sand = NSColor::colorWithSRGBRed_green_blue_alpha(channel(240.0), channel(212.0), channel(154.0), 1.0);
+            let wide = self.ivars().get();
+            let bg = if wide {
+                tokens::CARD_BG
+            } else {
+                tokens::SHELL_BG
+            };
+            let alpha = if wide {
+                tokens::CARD_GLASS_ALPHA * 0.58
+            } else {
+                tokens::CARD_GLASS_ALPHA * 0.72
+            };
+            let surface = dp::color(bg, alpha);
             if let Some(gradient) = NSGradient::initWithStartingColor_endingColor(
-                NSGradient::alloc(), &sand.colorWithAlphaComponent(0.0), &sand,
+                NSGradient::alloc(), &surface.colorWithAlphaComponent(0.0), &surface,
             ) {
                 NSGraphicsContext::saveGraphicsState_class();
                 NSBezierPath::bezierPathWithRect(bounds).addClip();
                 gradient.drawFromPoint_toPoint_options(
-                    NSPoint::ZERO, NSPoint::new(0.0, bounds.size.height - 4.0),
-                    NSGradientDrawingOptions::DrawsAfterEndingLocation,
+                    NSPoint::ZERO, NSPoint::new(0.0, bounds.size.height),
+                    NSGradientDrawingOptions::empty(),
                 );
                 NSGraphicsContext::restoreGraphicsState_class();
             }
@@ -74,24 +81,23 @@ impl ScrollFade {
 }
 
 pub(super) fn ink(alpha: f64) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(0.067, 0.067, 0.067, alpha)
+    dp::color(tokens::INK_PRIMARY, alpha)
 }
 
-pub(super) fn paper(alpha: f64) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, alpha)
+pub(super) fn muted_ink(alpha: f64) -> Retained<NSColor> {
+    dp::color(tokens::INK_SECONDARY, alpha)
+}
+
+pub(super) fn inverse_ink(alpha: f64) -> Retained<NSColor> {
+    dp::color(tokens::INK_INVERSE, alpha)
 }
 
 pub(super) fn inset(bounds: NSRect, amount: f64) -> NSRect {
-    rect(
-        bounds.origin.x + amount,
-        bounds.origin.y + amount,
-        bounds.size.width - 2.0 * amount,
-        bounds.size.height - 2.0 * amount,
-    )
+    dp::inset(bounds, amount)
 }
 
 pub(super) fn rounded(bounds: NSRect, radius: f64) -> Retained<NSBezierPath> {
-    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, radius, radius)
+    dp::rounded_path(bounds, radius)
 }
 
 pub(super) fn line(points: &[NSPoint; 3], color: &NSColor, width: f64) {
@@ -116,24 +122,37 @@ pub(super) enum Mark {
 impl Mark {
     pub(super) fn draw(&self) {
         match *self {
-            Self::Sidebar(bounds) | Self::Detail(bounds) | Self::Confirmation(bounds) => {
+            Self::Sidebar(bounds) => {
+                dp::draw_glass_card(
+                    bounds,
+                    tokens::RADIUS_CARD,
+                    tokens::CARD_SIDEBAR_BG,
+                    tokens::CARD_GLASS_ALPHA,
+                );
+            }
+            Self::Detail(bounds) => {
+                dp::draw_glass_card(
+                    bounds,
+                    tokens::RADIUS_CARD,
+                    tokens::CARD_BG,
+                    tokens::CARD_GLASS_ALPHA,
+                );
+            }
+            Self::Confirmation(bounds) => {
                 if bounds.size.width < 2.0 || bounds.size.height < 2.0 {
                     return;
                 }
-                let (radius, fill, edge) = match self {
-                    Self::Sidebar(_) => (16.0, ink(0.055), ink(0.16)),
-                    Self::Detail(_) => (16.0, paper(DETAIL_TINT), ink(0.14)),
-                    _ => (10.0, paper(0.34), ink(0.30)),
-                };
-                let path = rounded(inset(bounds, 0.5), radius);
-                fill.setFill();
-                path.fill();
-                edge.setStroke();
-                path.setLineWidth(1.0);
-                path.stroke();
+                dp::fill_rounded(bounds, tokens::RADIUS_WELL, tokens::CARD_ELEVATED_BG, 0.88);
+                dp::stroke_rounded(
+                    bounds,
+                    tokens::RADIUS_WELL,
+                    tokens::STATUS_DANGER,
+                    0.46,
+                    1.0,
+                );
             }
             Self::Separator(bounds) => {
-                ink(0.17).setFill();
+                dp::color(tokens::BORDER_RGB, 0.07).setFill();
                 NSBezierPath::bezierPathWithRect(bounds).fill();
             }
             Self::ScrollCue(bounds) => {
@@ -145,8 +164,8 @@ impl Mark {
                         NSPoint::new(x, y + 4.0),
                         NSPoint::new(x + 4.0, y),
                     ],
-                    &ink(0.64),
-                    1.4,
+                    &ink(0.76),
+                    1.5,
                 );
             }
         }

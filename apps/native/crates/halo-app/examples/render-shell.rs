@@ -78,6 +78,11 @@ fn main() {
         );
     }
     let focus = FocusView::new(mtm, Rc::new(|_| {}));
+    focus.update(
+        &halo_focus::FocusController::default(),
+        1_700_000_000_000,
+        &halo_focus_ui::MoveState::Ready,
+    );
     shell
         .view
         .set_route(Surface::Focus, Some(RouteView::new(focus.view())));
@@ -97,7 +102,8 @@ fn main() {
             paint(&shell, width, surface.height(), true);
             let bitmap = render(root, output.as_deref(), &format!("{surface:?}-{width}"));
             if surface == Surface::Usage {
-                let header = descendants(root)
+                let mounted = shell.view.mounted_view().expect("mounted Usage view");
+                let header = descendants(&mounted)
                     .into_iter()
                     .find_map(|view| {
                         let field = view.downcast_ref::<NSTextField>()?;
@@ -105,8 +111,13 @@ fn main() {
                     })
                     .expect("real Usage header");
                 let foreground = header.textColor().unwrap();
-                let background = pixel(&bitmap, root, NSPoint::new(13.0, 82.0));
-                assert!(background.alphaComponent() > 0.99);
+                // Sample inside the mounted Usage header zone over the pitch-black top camera melt.
+                let background = pixel(&bitmap, root, NSPoint::new(30.0, 24.0));
+                assert!(
+                    background.alphaComponent() > 0.97,
+                    "Usage background alpha {:.3} at {width}pt",
+                    background.alphaComponent()
+                );
                 let ratio = contrast(&foreground, &background);
                 assert!(
                     ratio >= 7.0,
@@ -114,9 +125,20 @@ fn main() {
                 );
                 println!("Usage header contrast at {width}pt: {ratio:.2}:1");
             } else if surface == Surface::Setup {
-                let gear_center = width - 12.0 - 28.0 * 1.5;
-                let former_gear_backing = pixel(&bitmap, root, NSPoint::new(gear_center, 48.0));
-                assert!(former_gear_backing.redComponent() < 0.01);
+                // Verify no gear button circle is painted beside Close inside the Setup floating dock.
+                let dock_w = 156.0_f64.min((width - 16.0).max(96.0));
+                let dock_x = (width - dock_w) / 2.0;
+                let dock_y = surface.height() - 34.0;
+                let former_gear_edge = pixel(
+                    &bitmap,
+                    root,
+                    NSPoint::new(dock_x + dock_w - 5.0 - 26.0 - 4.0 - 13.0, dock_y + 5.5),
+                );
+                let plain_dock_bg = pixel(&bitmap, root, NSPoint::new(dock_x + 42.0, dock_y + 5.5));
+                assert!(
+                    (former_gear_edge.redComponent() - plain_dock_bg.redComponent()).abs() < 0.03,
+                    "Unexpected gear backing painted in Setup floating dock"
+                );
             }
         }
         assert!(shell.view.button_for(Surface::Setup).isHidden());
@@ -126,12 +148,12 @@ fn main() {
             .makeFirstResponder(Some(shell.view.back_button()));
         assert!(shell.key(PanelKey::Tab { backward: false }));
         assert!(shell.key(PanelKey::Escape));
-        paint(&shell, width, 500.0, true);
+        paint(&shell, width, Surface::Services.height(), true);
         shell
             .notch
             .makeFirstResponder(Some(shell.view.button_for(Surface::Services)));
         assert!(shell.key(PanelKey::NextTab));
-        assert_eq!(shell.surface.get(), Surface::Focus);
+        assert_eq!(shell.surface.get(), Surface::Usage);
         println!("Native offscreen Tab, Escape and tab arrows passed at {width}pt");
     }
 

@@ -1,23 +1,25 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use halo_design::tokens;
 use halo_focus::{FocusAction, FocusController, PomodoroPhase, PomodoroSettings, TimerStatus};
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityProgressIndicatorRole, NSButton, NSControl,
-    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold, NSImageView,
-    NSLineBreakMode, NSTextField, NSTextFieldDelegate, NSView,
+    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold, NSLineBreakMode,
+    NSTextAlignment, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_foundation::{NSNotification, NSNumber, NSString};
 
 use crate::FocusIntent;
-use crate::chrome::{ErrorNotice, StatusBadge};
+use crate::chrome::{ErrorNotice, PhaseBadge, StatusBadge};
 use crate::native::{
-    Callback, Canvas, Card, DANGER, INK, LAVENDER, MUTED, aligned_label, button, caption, clock,
-    color, destructive, fit_clock, heading, heading_icon, label, note, place_note, primary, rect,
-    separator, value,
+    ButtonTone, Callback, Canvas, Card, DANGER, INK, LAVENDER, MINT, MUTED, aligned_label, button,
+    caption, clock, color, destructive, fit_clock_max, label, note, place_note, primary,
+    primary_tinted, rect, scroll_to, separator, set_button_icon_mode, set_button_leading_symbol,
+    set_button_tint, value,
 };
 
 pub(crate) type SettingsRelayout = Rc<dyn Fn(Option<&NSView>)>;
@@ -337,9 +339,7 @@ impl Settings {
 
 pub(crate) struct PomodoroCard {
     pub(crate) card: Card,
-    icon: Retained<NSImageView>,
-    title: Retained<NSTextField>,
-    phase: Retained<NSTextField>,
+    phase: PhaseBadge,
     status: StatusBadge,
     countdown: Retained<NSTextField>,
     next: Retained<NSTextField>,
@@ -350,11 +350,10 @@ pub(crate) struct PomodoroCard {
     skip: Retained<NSButton>,
     reset: Retained<NSButton>,
     cycle: Retained<NSTextField>,
-    separators: [Retained<Canvas>; 3],
+    divider: Retained<Canvas>,
     dots: [Retained<Canvas>; 12],
     cycle_total: Retained<NSTextField>,
     settings_toggle: Retained<NSButton>,
-    summary: Retained<NSTextField>,
     settings: Settings,
     notification: ErrorNotice,
     timer_status: Cell<TimerStatus>,
@@ -374,13 +373,8 @@ impl PomodoroCard {
         Rc::new_cyclic(|owner: &std::rc::Weak<Self>| {
             let card = Card::new(mtm, "Pomodoro", LAVENDER);
             let parent = &card.body;
-            let icon = heading_icon(parent, "timer");
-            let title = heading(parent, "Pomodoro");
-            let phase = label(parent, "", 12.0, true, INK);
-            let status = StatusBadge::new(parent, "focus-pomodoro-status");
-            let countdown = clock(parent, "focus-pomodoro-countdown");
-            let next = label(parent, "", 10.0, false, MUTED);
-            let progress = Canvas::new(mtm, None, 3.0);
+            let phase = PhaseBadge::new(parent, "focus-pomodoro-phase");
+            let progress = Canvas::dial_ruler(mtm, LAVENDER);
             // SAFETY: The role is an AppKit constant and AX min/max are numeric objects.
             unsafe {
                 progress.setAccessibilityRole(Some(NSAccessibilityProgressIndicatorRole));
@@ -389,6 +383,11 @@ impl PomodoroCard {
             }
             progress.setAccessibilityElement(true);
             parent.addSubview(&progress);
+            let countdown = clock(parent, "focus-pomodoro-countdown");
+            countdown.setTextColor(Some(&color(LAVENDER, 1.0)));
+            let status = StatusBadge::new(parent, "focus-pomodoro-status");
+            let next = label(parent, "", 10.0, false, MUTED);
+            next.setAlignment(NSTextAlignment::Center);
             let start = button(parent, "focus-pomodoro-start", "Start", {
                 let owner = owner.clone();
                 move || {
@@ -402,7 +401,7 @@ impl PomodoroCard {
                     }
                 }
             });
-            primary(&start);
+            primary_tinted(&start, ButtonTone::Amber);
             let timer_button = |id, title, intent: FocusAction| {
                 let action = action.clone();
                 button(parent, id, title, move || {
@@ -429,16 +428,16 @@ impl PomodoroCard {
                     }
                 }
             });
-            let cycle = label(parent, "Focus cycle", 11.0, true, INK);
-            let separators = std::array::from_fn(|_| separator(parent));
+            let cycle = label(parent, "Focus cycle", 10.5, true, INK);
+            let divider = separator(parent);
             let dots = std::array::from_fn(|_| {
-                let dot = Canvas::new(mtm, None, 3.0);
+                let dot = Canvas::dot(mtm, LAVENDER);
                 dot.setAccessibilityElement(false);
                 parent.addSubview(&dot);
                 dot
             });
             let cycle_total = aligned_label(parent, 10.0, true);
-            let settings_toggle = button(parent, "focus-settings-toggle", "▸  Timer settings", {
+            let settings_toggle = button(parent, "focus-settings-toggle", "Settings", {
                 let owner = owner.clone();
                 move || {
                     if let Some(owner) = owner.upgrade() {
@@ -446,9 +445,9 @@ impl PomodoroCard {
                     }
                 }
             });
-            caption(&settings_toggle, "▸  Timer settings", "Timer settings");
+            set_button_leading_symbol(&settings_toggle, "gearshape.fill", "slider.horizontal.3");
+            caption(&settings_toggle, "Settings", "Timer settings");
             settings_toggle.setAccessibilityExpanded(false);
-            let summary = label(parent, "", 10.0, false, MUTED);
             let settings = Settings::new(parent, owner);
             let notification = ErrorNotice::new(parent);
             for control in [&start, &restart, &skip, &reset, &settings_toggle] {
@@ -456,8 +455,6 @@ impl PomodoroCard {
             }
             Self {
                 card,
-                icon,
-                title,
                 phase,
                 status,
                 countdown,
@@ -469,11 +466,10 @@ impl PomodoroCard {
                 skip,
                 reset,
                 cycle,
-                separators,
+                divider,
                 dots,
                 cycle_total,
                 settings_toggle,
-                summary,
                 settings,
                 notification,
                 timer_status: Cell::new(TimerStatus::Idle),
@@ -502,12 +498,19 @@ impl PomodoroCard {
         }
         self.settings.panel.setHidden(!open);
         self.settings_toggle.setAccessibilityExpanded(open);
-        let title = if open {
-            "▾  Timer settings"
+        if !open {
+            scroll_to(&self.card.scroll, 0.0);
+        }
+        let accent = if self.phase_id.get() == PomodoroPhase::Focus {
+            LAVENDER
         } else {
-            "▸  Timer settings"
+            MINT
         };
-        caption(&self.settings_toggle, title, "Timer settings");
+        set_button_tint(
+            &self.settings_toggle,
+            if open { accent } else { tokens::INK_PRIMARY },
+            if open { 0.98 } else { 0.86 },
+        );
         let first_input: &NSView = &self.settings.fields[0].input;
         (self.relayout)(open.then_some(first_input));
     }
@@ -544,6 +547,22 @@ impl PomodoroCard {
         } else {
             self.arm_reset(self.reset_armed.get());
         }
+        let is_break = timer.phase != PomodoroPhase::Focus;
+        let accent = if is_break { MINT } else { LAVENDER };
+        primary_tinted(
+            &self.start,
+            if is_break {
+                ButtonTone::Mint
+            } else {
+                ButtonTone::Amber
+            },
+        );
+        self.countdown.setTextColor(Some(&color(accent, 1.0)));
+        self.progress.set_accent(accent);
+        if !self.settings.panel.isHidden() {
+            set_button_tint(&self.settings_toggle, accent, 0.98);
+        }
+
         let start_label = match timer.status {
             TimerStatus::Running => "Pause",
             TimerStatus::Paused => "Resume",
@@ -560,11 +579,11 @@ impl PomodoroCard {
         self.skip.setEnabled(true);
         self.reset.setEnabled(reset_available);
         self.settings_toggle.setEnabled(true);
-        value(&self.phase, timer.phase.label());
+        let phase_changed_badge = self.phase.update(timer.phase, timer.status);
         let badge_changed = self.status.update(timer.status, completion.as_deref());
         let countdown = timer.countdown_at(now);
         value(&self.countdown, &countdown);
-        fit_clock(&self.countdown, self.countdown.frame().size.width);
+        fit_clock_max(&self.countdown, self.countdown.frame().size.width, 34.0);
         self.countdown
             .setAccessibilityLabel(Some(&NSString::from_str(&format!(
                 "{} remaining",
@@ -592,27 +611,26 @@ impl PomodoroCard {
         let cycle = timer.cycle_position(settings);
         value(
             &self.cycle_total,
-            &format!("{cycle} / {}", settings.long_break_every),
+            &format!(
+                "{cycle} / {} · {}/{}/{}",
+                settings.long_break_every,
+                settings.focus_minutes,
+                settings.short_break_minutes,
+                settings.long_break_minutes,
+            ),
         );
         self.cycle_total
             .setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                "{cycle} of {} focus sessions before long break",
+                "{cycle} of {} focus sessions before long break, {} / {} / {} minutes",
                 settings.long_break_every,
+                settings.focus_minutes,
+                settings.short_break_minutes,
+                settings.long_break_minutes,
             ))));
         for (index, dot) in self.dots.iter().enumerate() {
             dot.setHidden(index >= usize::from(settings.long_break_every));
             dot.set_fraction(f64::from((index as u64) < cycle));
         }
-        value(
-            &self.summary,
-            &format!(
-                "{} / {} / {} · ×{}",
-                settings.focus_minutes,
-                settings.short_break_minutes,
-                settings.long_break_minutes,
-                settings.long_break_every,
-            ),
-        );
         value(
             &self.settings.note,
             if timer.status == TimerStatus::Idle {
@@ -622,54 +640,124 @@ impl PomodoroCard {
             },
         );
         let feedback_changed = self.notification.update(controller.notification_error());
-        status_changed || badge_changed || feedback_changed
+        status_changed || phase_changed || phase_changed_badge || badge_changed || feedback_changed
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
-        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
-        self.title
-            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
-        let badge_x = self.status.place(width, 27.0, (width * 0.67).min(125.0));
-        self.phase.setFrame(rect(0.0, 29.0, badge_x - 4.0, 17.0));
-        self.countdown.setFrame(rect(0.0, 45.0, width, 43.0));
-        fit_clock(&self.countdown, width);
-        self.next.setFrame(rect(0.0, 88.0, width, 16.0));
-        self.progress.setFrame(rect(0.0, 108.0, width, 5.0));
-        let (reset_x, reset_y, reset_width) = if width >= 285.0 {
-            let (w, reset_width) = (58.0, 102.0);
-            self.start.setFrame(rect(0.0, 122.0, w, 26.0));
-            self.restart.setFrame(rect(62.0, 122.0, w, 26.0));
-            self.skip.setFrame(rect(124.0, 122.0, 49.0, 26.0));
-            (178.0, 122.0, reset_width)
+        // Top row: warm amber Focus pill (mint in break) on left, compact Settings pill on right.
+        let icon_only = width < 172.0;
+        let toggle_w = if icon_only { 28.0 } else { 78.0 };
+        set_button_icon_mode(&self.settings_toggle, icon_only);
+        self.settings_toggle.setFrame(rect(
+            (width - toggle_w).max(0.0).round(),
+            4.0,
+            toggle_w,
+            24.0,
+        ));
+        self.phase
+            .place(0.0, 5.0, (width - toggle_w - 6.0).max(40.0));
+
+        // Middle hero: 10pt gap → horizontal tick-ruler dial (32pt) → 8pt gap → 34pt tabular countdown.
+        let dial_y = 38.0;
+        let dial_h = 32.0;
+        self.progress.setFrame(rect(0.0, dial_y, width, dial_h));
+        let count_y = dial_y + dial_h + 8.0;
+        self.countdown.setFrame(rect(0.0, count_y, width, 38.0));
+        fit_clock_max(&self.countdown, width, 34.0);
+
+        // Compact inline StatusBadge + "Next · Short break" (gracefully stacks with 4pt gap when narrow).
+        let status_w = self.status.measured_width(width);
+        let next_w = self
+            .next
+            .cell()
+            .map_or(0.0, |cell| cell.cellSize().width.ceil())
+            .min(width);
+        let inline_gap = 6.0;
+        let after_status = if status_w + inline_gap + next_w <= width {
+            let row_y = count_y + 40.0;
+            let total_w = status_w + inline_gap + next_w;
+            let start_x = ((width - total_w) / 2.0).max(0.0).round();
+            let placed_w = self.status.place_leading(start_x, row_y, status_w);
+            self.next.setAlignment(NSTextAlignment::Left);
+            self.next.setFrame(rect(
+                start_x + placed_w + inline_gap,
+                row_y + 3.0,
+                (width - (start_x + placed_w + inline_gap)).max(0.0),
+                14.0,
+            ));
+            row_y + 20.0
         } else {
-            let w = (width - 8.0) / 3.0;
-            self.start.setFrame(rect(0.0, 122.0, w, 26.0));
-            self.restart.setFrame(rect(w + 4.0, 122.0, w, 26.0));
-            self.skip.setFrame(rect(2.0 * w + 8.0, 122.0, w, 26.0));
-            (0.0, 151.0, 102.0)
+            let status_y = count_y + 38.0;
+            self.status
+                .place_centered((width / 2.0).round(), status_y, width);
+            let next_y = status_y + 20.0 + 4.0;
+            self.next.setAlignment(NSTextAlignment::Center);
+            self.next.setFrame(rect(0.0, next_y, width, 14.0));
+            next_y + 14.0
         };
-        self.reset
-            .setFrame(rect(reset_x, reset_y, reset_width, 26.0));
-        let y = reset_y + 35.0;
-        self.separators[0].setFrame(rect(0.0, y - 4.0, width, 1.0));
-        self.separators[1].setFrame(rect(0.0, y + 29.0, width, 1.0));
-        self.cycle.setFrame(rect(0.0, y, width - 52.0, 16.0));
-        self.cycle_total.setFrame(rect(width - 52.0, y, 52.0, 16.0));
+
+        // Action hierarchy: 12pt gap → Start/Pause (34pt) → 8pt → Restart/Skip (28pt) → 8pt → Reset (25pt).
+        let actions_y = after_status + 12.0;
+        let pill_w = width.min(240.0).round();
+        let pill_x = ((width - pill_w) / 2.0).round();
+        self.start.setFrame(rect(pill_x, actions_y, pill_w, 34.0));
+        let half = ((pill_w - 8.0) / 2.0).floor();
+        let secondary_y = actions_y + 34.0 + 8.0;
+        self.restart.setFrame(rect(pill_x, secondary_y, half, 28.0));
+        self.skip
+            .setFrame(rect(pill_x + pill_w - half, secondary_y, half, 28.0));
+        let reset_y = secondary_y + 28.0 + 8.0;
+        self.reset.setFrame(rect(pill_x, reset_y, pill_w, 25.0));
+
+        // Bottom Focus cycle row: 12pt above hairline divider, 7pt glowing dots (6pt spacing),
+        // crisp right-aligned "0 / 4 · 25/5/15" summary.
+        let divider_y = reset_y + 25.0 + 12.0;
+        self.divider.setFrame(rect(0.0, divider_y, width, 1.0));
+        let y = divider_y + 7.0;
+        let label_w = self
+            .cycle
+            .cell()
+            .map_or(62.0, |cell| cell.cellSize().width.ceil())
+            .min(width);
+        let summary_w = self
+            .cycle_total
+            .cell()
+            .map_or(82.0, |cell| cell.cellSize().width.ceil())
+            .min(width);
+        let summary_inline = width >= label_w + 8.0 + summary_w;
+        let dot_y = if summary_inline {
+            self.cycle.setFrame(rect(0.0, y, label_w, 15.0));
+            self.cycle_total.setAlignment(NSTextAlignment::Right);
+            self.cycle_total.setFrame(rect(
+                label_w + 4.0,
+                y,
+                (width - label_w - 4.0).max(0.0),
+                15.0,
+            ));
+            y + 17.0
+        } else {
+            self.cycle.setFrame(rect(0.0, y, width, 15.0));
+            self.cycle_total.setAlignment(NSTextAlignment::Left);
+            self.cycle_total.setFrame(rect(0.0, y + 15.0, width, 14.0));
+            y + 31.0
+        };
+        let count = usize::from(self.committed.get().long_break_every).max(1);
+        let max_step = if count > 1 {
+            ((width - 7.0) / (count - 1) as f64).clamp(8.5, 13.0)
+        } else {
+            13.0
+        };
         for (index, dot) in self.dots.iter().enumerate() {
-            dot.setFrame(rect(index as f64 * 9.0, y + 20.0, 6.0, 6.0));
+            // 9×9 frame wraps a 7×7 core dot with a 1pt soft amber glow halo.
+            dot.setFrame(rect(index as f64 * max_step - 1.0, dot_y, 9.0, 9.0));
         }
-        self.settings_toggle
-            .setFrame(rect(0.0, y + 34.0, 111.0, 25.0));
-        let summary_y = if width >= 223.0 {
-            self.summary
-                .setFrame(rect(117.0, y + 39.0, width - 117.0, 17.0));
-            y + 64.0
+        let after_cycle = dot_y + 9.0 + 2.0;
+        let settings_y = if self.settings.panel.isHidden() {
+            after_cycle
         } else {
-            self.summary.setFrame(rect(0.0, y + 60.0, width, 17.0));
-            y + 81.0
+            after_cycle + 10.0
         };
-        self.separators[2].setFrame(rect(0.0, summary_y - 3.0, width, 1.0));
-        let after_settings = self.settings.layout(width, summary_y);
+        let after_settings = self.settings.layout(width, settings_y);
         self.notification.layout(width, after_settings + 4.0) + 4.0
     }
 

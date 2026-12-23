@@ -7,6 +7,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSNumber, NSRect, NSString};
 
 use crate::native::{rect, round_rect};
+use halo_design::paint;
 
 pub(crate) const DEFAULT_RATIOS: [f64; 3] = [0.40, 0.32, 0.28];
 pub(crate) const DIVIDER_WIDTH: f64 = 12.0;
@@ -128,14 +129,13 @@ define_class!(
                     std::ptr::eq(&*first, responder)
                 })
             });
-            let center = size.width / 2.0;
-            let height = 28.0_f64.min(size.height);
-            let y = (size.height - height) / 2.0;
             if focused {
-                round_rect(rect(center - 4.0, y - 4.0, 8.0, height + 8.0), 4.0, 0x414141, 1.0);
+                let center = size.width / 2.0;
+                let height = 28.0_f64.min(size.height);
+                let y = (size.height - height) / 2.0;
+                round_rect(rect(center - 4.0, y - 4.0, 8.0, height + 8.0), 4.0, 0xffffff, 0.16);
             }
-            let grip = if focused { 0xf2f2f2 } else { 0x949494 };
-            round_rect(rect(center - 2.0, y, 4.0, height), 2.0, grip, 1.0);
+            paint::draw_divider_grip(self.bounds(), focused);
         }
 
         #[unsafe(method(resetCursorRects))]

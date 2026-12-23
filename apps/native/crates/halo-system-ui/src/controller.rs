@@ -92,7 +92,7 @@ impl SystemPanels {
         let inner = Rc::new(Inner {
             backend,
             event: Box::new(event),
-            roots: std::array::from_fn(|_| Canvas::plain(mtm, NSRect::ZERO)),
+            roots: std::array::from_fn(|_| Canvas::shell_root(mtm)),
             render_state: std::array::from_fn(|_| RefCell::new(RenderState::default())),
             data: RefCell::new(State {
                 preferences,

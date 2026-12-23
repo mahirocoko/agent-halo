@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
+use halo_design::tokens;
 use halo_system::usage::{UsageBarChartPoint, UsageMetricLine, UsageProvider};
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSAccessibility, NSButtonType, NSControlStateValueOff, NSControlStateValueOn, NSView,
-};
+use objc2_app_kit::{NSAccessibility, NSButtonType, NSView};
 use objc2_foundation::{
     NSDate, NSDateFormatter, NSDateFormatterStyle, NSISO8601DateFormatOptions,
     NSISO8601DateFormatter, NSString,
@@ -16,12 +15,18 @@ use crate::model::{
     UsageSettings, widths,
 };
 use crate::native::{
-    Canvas, Column, DividerRange, GAP, INK, MUTED, button, card, divider, paint, rect,
-    template_icon, text,
+    Canvas, Column, DividerRange, INK, MUTED, button, card, concentric_rings, divider, rect,
+    segmented_led, symbol_button, template_icon, text, text_centered,
 };
 
-const TONES: [u32; 4] = [0x7fba8f, 0xb59ae0, 0xd6a37a, 0xf0d49a];
-const ACCENTS: [u32; 4] = [0x1a604d, 0x57418e, 0x914528, 0x694c20];
+const CARD_GAP: f64 = 12.0;
+
+const ACCENTS: [u32; 4] = [
+    tokens::ACCENT_CODEX,
+    tokens::ACCENT_ANTIGRAVITY,
+    tokens::ACCENT_CLAUDE,
+    tokens::ACCENT_CURSOR,
+];
 const NAMES: [&str; 4] = ["Codex", "Antigravity", "Claude Code", "Cursor"];
 const PROVIDER_ICONS: [&[u8]; 4] = [
     include_bytes!("../../../resources/provider-icons/codex.png"),
@@ -152,39 +157,23 @@ fn meter(
             (left, "left")
         };
         let (status, color) = if presentation.blocked {
-            ("Blocked by weekly limit", 0x833331)
+            ("Blocked by weekly limit", tokens::STATUS_DANGER)
         } else if left <= 0.0 {
-            ("Exhausted", 0x833331)
+            ("Exhausted", tokens::STATUS_DANGER)
         } else if left <= 0.20 {
-            ("Nearly exhausted", 0x833331)
+            ("Nearly exhausted", tokens::STATUS_DANGER)
         } else if left <= 0.45 {
-            ("Running low", 0x69401c)
+            ("Running low", tokens::STATUS_WARNING)
         } else {
             ("Available", accent)
         };
-        inset.line(
+        inset.mono_line(
             &format!("{}% {mode}", percent(amount * 100.0, presentation.precise)),
-            11.0,
-            true,
+            13.0,
             inset.ink,
         );
-        paint(
-            &inset.view,
-            rect(0.0, inset.y, inset.width, 5.0),
-            0x000000,
-            2.5,
-            0.13,
-        );
-        if amount > 0.0 {
-            paint(
-                &inset.view,
-                rect(0.0, inset.y, inset.width * amount, 5.0),
-                color,
-                2.5,
-                1.0,
-            );
-        }
-        inset.gap(9.0);
+        paint_meter_bar(&mut inset, amount, color);
+        inset.gap(11.0);
         inset.line(status, 9.0, true, color);
         if let Some(reset) = resets_at
             .as_deref()
@@ -196,6 +185,54 @@ fn meter(
         inset.note("Quota unavailable");
     }
     column.inset(inset, 0xffffff, 0.22, 7.0);
+}
+
+fn paint_meter_bar(inset: &mut Column, amount: f64, color: u32) {
+    let segments = ((inset.width / 8.0).floor() as usize).clamp(8, 18);
+    segmented_led(
+        &inset.view,
+        rect(0.0, inset.y, inset.width, 7.0),
+        amount,
+        segments,
+        color,
+    );
+}
+
+fn hero_metrics(
+    progress: &[&UsageMetricLine],
+    settings: UsageSettings,
+    precise: bool,
+) -> (Option<f64>, Option<f64>, Option<String>, Option<String>) {
+    let mut vals = progress.iter().filter_map(|line| {
+        let used = progress_used(line)?;
+        let value = if settings.quota == QuotaMode::Used {
+            used
+        } else {
+            1.0 - used
+        };
+        let reset = match line {
+            UsageMetricLine::Progress { resets_at, .. } => resets_at.as_deref(),
+            _ => None,
+        };
+        Some((value, reset))
+    });
+    let first = vals.next();
+    let second = vals.next();
+    let hero_text = first.map(|(val, _)| {
+        let mode = if settings.quota == QuotaMode::Used {
+            "used"
+        } else {
+            "left"
+        };
+        format!("{}% {mode}", percent(val * 100.0, precise))
+    });
+    let primary_reset = first.and_then(|(_, r)| r.map(str::to_owned));
+    (
+        first.map(|(v, _)| v),
+        second.map(|(v, _)| v),
+        hero_text,
+        primary_reset,
+    )
 }
 
 fn chart(
@@ -218,7 +255,7 @@ fn chart(
     for (index, point) in points.iter().enumerate() {
         if max > 0.0 && point.value > 0.0 {
             let height = (point.value / max * 35.0).max(1.0);
-            paint(
+            crate::native::paint(
                 &column.view,
                 rect(
                     w * index as f64 + 1.0,
@@ -263,87 +300,192 @@ fn provider_card(
     width: f64,
     clock: &Clock,
 ) -> Column {
-    let mut content = Column::new(mtm, (width - 18.0).max(1.0), true);
+    let mut content = Column::new(mtm, (width - 20.0).max(1.0), false);
     let card = &state.usage[slot];
+    let settings = state.preferences.usage;
+    let progress: Vec<_> = card
+        .snapshot
+        .as_ref()
+        .map(|snapshot| {
+            snapshot
+                .lines
+                .iter()
+                .filter(|line| matches!(line, UsageMetricLine::Progress { .. }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_agy = USAGE_PROVIDERS[slot] == UsageProvider::Agy;
+    let (outer, inner_ring, hero_pct, primary_reset) = hero_metrics(&progress, settings, is_agy);
+
+    // Centered Droppy Concentric Dual Progress Rings Hero.
+    let ring_size = if width >= 145.0 {
+        82.0
+    } else {
+        (width - 36.0).clamp(60.0, 76.0)
+    };
+    let ring_x = ((content.width - ring_size) / 2.0).max(0.0);
+    concentric_rings(
+        &content.view,
+        rect(ring_x, content.y + 2.0, ring_size, ring_size),
+        outer,
+        inner_ring,
+        ACCENTS[slot],
+    );
+    let icon_size = (ring_size * 0.22).clamp(14.0, 18.0);
+    let icon_x = ring_x + (ring_size - icon_size) / 2.0;
+    let icon_y = content.y + 2.0 + (ring_size - icon_size) / 2.0;
     template_icon(
         &content.view,
-        rect(0.0, content.y + 1.5, 15.0, 15.0),
+        rect(icon_x, icon_y, icon_size, icon_size),
         PROVIDER_ICONS[slot],
         ACCENTS[slot],
-        0.95,
+        0.96,
     );
-    text(
+    // Ring starts at content.y + 2.0 (14pt from card top); leave 10pt below ring.
+    content.gap(ring_size + 12.0);
+
+    // Centered 3-Line Droppy Stack: Name / Hero % / Reset or Freshness caption.
+    text_centered(
         &content.view,
-        rect(20.0, content.y, (content.width - 20.0).max(1.0), 19.0),
+        rect(0.0, content.y, content.width, 18.0),
         NAMES[slot],
-        13.0,
+        13.5,
         true,
         content.ink,
     );
-    content.gap(21.0);
+    content.gap(20.0);
+    let (hero_line, hero_color) = if let Some(pct) = hero_pct {
+        (pct, content.ink)
+    } else if card.loading {
+        ("Checking…".to_owned(), MUTED)
+    } else if card.diagnostic.is_some() {
+        ("Unavailable".to_owned(), MUTED)
+    } else {
+        ("Waiting…".to_owned(), MUTED)
+    };
+    let hero_field = text_centered(
+        &content.view,
+        rect(0.0, content.y, content.width, 19.0),
+        &hero_line,
+        14.0,
+        true,
+        hero_color,
+    );
+    if outer.is_some() {
+        // SAFETY: AppKit exports an immutable process-lifetime font weight.
+        let weight = unsafe { objc2_app_kit::NSFontWeightBold };
+        hero_field.setFont(Some(
+            &objc2_app_kit::NSFont::monospacedDigitSystemFontOfSize_weight(14.0, weight),
+        ));
+    }
+    content.gap(22.0);
+
+    let freshness_label = card.snapshot.as_ref().map(|snapshot| {
+        let freshness = if card.stale { "Outdated" } else { "Updated" };
+        clock
+            .time(&snapshot.fetched_at)
+            .map_or_else(|| freshness.to_owned(), |t| format!("{freshness} · {t}"))
+    });
+    let reset_caption = primary_reset
+        .as_deref()
+        .and_then(|at| clock.reset(at, settings.reset));
+    let used_reset_as_caption = reset_caption.is_some();
+    let line3 = reset_caption
+        .or_else(|| freshness_label.clone())
+        .unwrap_or_else(|| {
+            if card.loading {
+                "Fetching latest usage".to_owned()
+            } else if card.diagnostic.is_some() {
+                "Refresh unavailable".to_owned()
+            } else {
+                "Click refresh to sync".to_owned()
+            }
+        });
+    text_centered(
+        &content.view,
+        rect(0.0, content.y, content.width, 15.0),
+        &line3,
+        10.0,
+        false,
+        MUTED,
+    );
+    content.gap(25.0);
+
+    // Subtle borderless dark micro-pills centered below the hero summary.
     let links = LINKS[slot];
-    let max_link_width = (content.width - 5.0) / links.len().max(1) as f64;
-    let mut x = 0.0;
-    for &(label, url) in links {
-        let width = match label {
-            "Dashboard" => 65.0_f64,
-            "Console" => 56.0,
-            _ => 49.0,
-        }
-        .min(max_link_width);
-        let link = button(
-            &content.view,
-            rect(x, content.y, width, 23.0),
-            label,
-            true,
-            inner.action(Inner::open_link, (Panel::Usage, url.to_owned())),
-        );
-        link.card_link();
-        x += width + 5.0;
-    }
     if !links.is_empty() {
-        content.gap(28.0);
+        let gap = 6.0;
+        let max_link_width = (content.width - gap * (links.len().saturating_sub(1)) as f64)
+            / links.len().max(1) as f64;
+        let widths: Vec<f64> = links
+            .iter()
+            .map(|&(label, _)| {
+                match label {
+                    "Dashboard" => 72.0_f64,
+                    "Console" => 60.0,
+                    _ => 52.0,
+                }
+                .min(max_link_width)
+            })
+            .collect();
+        let total_w: f64 =
+            widths.iter().sum::<f64>() + gap * (links.len().saturating_sub(1)) as f64;
+        let mut x = ((content.width - total_w) / 2.0).max(0.0);
+        for (&(label, url), &link_w) in links.iter().zip(&widths) {
+            let link = button(
+                &content.view,
+                rect(x, content.y, link_w, 22.0),
+                label,
+                true,
+                inner.action(Inner::open_link, (Panel::Usage, url.to_owned())),
+            );
+            link.card_link();
+            x += link_w + gap;
+        }
+        content.gap(34.0);
     }
+
+    // Plan label (must remain exact NSTextField for persistence_smoke "Smoke fixture" check).
     if let Some(snapshot) = &card.snapshot {
         if let Some(plan) = &snapshot.plan {
-            content.line(plan, 10.0, true, content.ink);
+            text_centered(
+                &content.view,
+                rect(0.0, content.y, content.width, 15.0),
+                plan,
+                10.0,
+                true,
+                MUTED,
+            );
+            content.gap(16.0);
         }
-        let freshness = if card.stale { "Outdated" } else { "Updated" };
-        let time = clock.time(&snapshot.fetched_at);
-        content.note(&time.map_or_else(
-            || freshness.to_owned(),
-            |time| format!("{freshness} · {time}"),
-        ));
+        if used_reset_as_caption
+            && let Some(freshness) = &freshness_label
+            && card.stale
+        {
+            text_centered(
+                &content.view,
+                rect(0.0, content.y, content.width, 14.0),
+                freshness,
+                9.5,
+                false,
+                tokens::STATUS_WARNING,
+            );
+            content.gap(15.0);
+        }
     }
-    if card.loading {
-        content.note(&format!(
-            "{} {}…",
-            if card.snapshot.is_some() {
-                "Refreshing"
-            } else {
-                "Checking"
-            },
-            NAMES[slot]
-        ));
+    if card.loading && card.snapshot.is_some() {
+        content.note(&format!("Refreshing {}…", NAMES[slot]));
     }
     if let Some(error) = &card.diagnostic {
         content.note(error);
     }
     let Some(snapshot) = &card.snapshot else {
-        if !card.loading && card.diagnostic.is_none() {
-            content.note("Waiting for provider refresh");
-        }
         return content;
     };
-    let settings = state.preferences.usage;
-    let progress: Vec<_> = snapshot
-        .lines
-        .iter()
-        .filter(|line| matches!(line, UsageMetricLine::Progress { .. }))
-        .collect();
+    content.gap(12.0);
     if progress.is_empty() {
         content.note("No quota data from current source");
-    } else if USAGE_PROVIDERS[slot] == UsageProvider::Agy {
+    } else if is_agy {
         for (index, (title, models)) in [
             ("Gemini models", "Gemini Flash, Gemini Pro"),
             (
@@ -551,11 +693,7 @@ fn option_row<T: Copy + PartialEq + 'static>(
         );
         choice.setButtonType(NSButtonType::PushOnPushOff);
         choice.setBordered(false);
-        choice.setState(if value == current {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
+        choice.sync_selected(value == current);
         choice.setAccessibilitySelected(value == current);
     }
     column.gap(29.0);
@@ -563,7 +701,7 @@ fn option_row<T: Copy + PartialEq + 'static>(
 
 fn settings(inner: &Rc<Inner>, root: &NSView, state: &State, top: f64) {
     let bounds = root.bounds().size;
-    let mut content = Column::new(root.mtm(), (bounds.width - 18.0).max(1.0), true);
+    let mut content = Column::new(root.mtm(), (bounds.width - 20.0).max(1.0), false);
     let settings = state.preferences.usage;
     content.title("Auto refresh", 11.0);
     content.note("How often provider usage is refreshed");
@@ -647,7 +785,7 @@ fn settings(inner: &Rc<Inner>, root: &NSView, state: &State, top: f64) {
     let scroll = card(
         root,
         rect(0.0, top, bounds.width, bounds.height - top),
-        TONES[3],
+        Some(tokens::ACCENT_CODEX),
         None,
         content,
     );
@@ -660,19 +798,20 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
     let visible: Vec<_> = (0..4)
         .filter(|&slot| state.preferences.usage_visible[slot])
         .collect();
-    let top = if stack { 41.0 } else { 34.0 };
+    let top = 42.0;
     if state.usage_settings_open {
         text(
             root,
-            rect(2.0, 3.0, bounds.width - 108.0, 22.0),
+            rect(2.0, 5.0, (bounds.width - 42.0).max(60.0), 22.0),
             "Usage settings",
-            13.0,
+            15.5,
             true,
             INK,
         );
-        button(
+        let close = symbol_button(
             root,
-            rect(bounds.width - 103.0, 0.0, 103.0, 26.0),
+            rect((bounds.width - 28.0).max(0.0), 1.0, 28.0, 28.0),
+            "slider.horizontal.3",
             "Back to Usage",
             true,
             inner.action(
@@ -683,84 +822,18 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
                 (),
             ),
         );
+        close.circular(true);
+        close.setAccessibilityIdentifier(Some(objc2_foundation::ns_string!("Back to Usage")));
+        close.setAccessibilityLabel(Some(objc2_foundation::ns_string!("Back to Usage")));
+        close.setToolTip(Some(objc2_foundation::ns_string!("Back to Usage")));
         settings(inner, root, state, top);
         return;
     }
-    let title_width = if stack { 58.0 } else { 54.0 };
-    let toolbar_width = 179.0;
-    let toolbar_x = (bounds.width - toolbar_width).max(2.0);
-    text(
+    let _refresh = symbol_button(
         root,
-        rect(2.0, 3.0, title_width, 20.0),
-        "Usage",
-        13.0,
-        true,
-        INK,
-    );
-    let description = state.usage_notice.clone().unwrap_or_else(|| {
-        if stack {
-            format!("{} providers", visible.len())
-        } else {
-            format!(
-                "{} providers · resize cards to fit your view",
-                visible.len()
-            )
-        }
-    });
-    let (desc_x, desc_y) = if stack {
-        (2.0, 23.0)
-    } else {
-        (title_width + 2.0, 5.0)
-    };
-    text(
-        root,
-        rect(
-            desc_x,
-            desc_y,
-            if stack {
-                bounds.width - 4.0
-            } else {
-                toolbar_x - desc_x
-            },
-            16.0,
-        ),
-        &description,
-        10.0,
-        false,
-        MUTED,
-    );
-    button(
-        root,
-        rect(toolbar_x, 0.0, 78.0, 26.0),
-        "Reset layout",
-        true,
-        inner.action(
-            |inner, ()| {
-                inner.preferences_changed(Panel::Usage, |prefs| {
-                    prefs.usage_widths = PanelPreferences::default().usage_widths
-                });
-            },
-            (),
-        ),
-    );
-    button(
-        root,
-        rect(toolbar_x + 80.0, 0.0, 69.0, 26.0),
-        "Settings",
-        true,
-        inner.action(
-            |inner, ()| {
-                inner.data.borrow_mut().usage_settings_open = true;
-                inner.render(Panel::Usage);
-            },
-            (),
-        ),
-    )
-    .setAccessibilityLabel(Some(objc2_foundation::ns_string!("Usage settings")));
-    let refresh = button(
-        root,
-        rect(toolbar_x + 151.0, 0.0, 28.0, 26.0),
-        "↻",
+        rect(0.0, 1.0, 28.0, 28.0),
+        "arrow.clockwise",
+        "Refresh usage",
         true,
         inner.action(
             |inner, ()| {
@@ -770,8 +843,57 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
             (),
         ),
     );
-    refresh.setAccessibilityLabel(Some(objc2_foundation::ns_string!("Refresh usage")));
-    refresh.setAccessibilityIdentifier(Some(objc2_foundation::ns_string!("Refresh usage")));
+    text(root, rect(36.0, 4.0, 62.0, 22.0), "Usage", 15.5, true, INK);
+    let customized = state.preferences.usage_widths != PanelPreferences::default().usage_widths;
+    let right_reserved = if customized { 114.0 } else { 36.0 };
+    if let Some(notice) = &state.usage_notice {
+        let notice_x = 100.0;
+        let notice_w = bounds.width - right_reserved - notice_x;
+        if notice_w > 60.0 {
+            text(
+                root,
+                rect(notice_x, 8.0, notice_w, 15.0),
+                notice,
+                10.0,
+                false,
+                MUTED,
+            );
+        }
+    }
+    if customized {
+        button(
+            root,
+            rect((bounds.width - 110.0).max(0.0), 3.0, 76.0, 24.0),
+            "Reset layout",
+            true,
+            inner.action(
+                |inner, ()| {
+                    inner.preferences_changed(Panel::Usage, |prefs| {
+                        prefs.usage_widths = PanelPreferences::default().usage_widths
+                    });
+                },
+                (),
+            ),
+        );
+    }
+    let gear = symbol_button(
+        root,
+        rect((bounds.width - 28.0).max(0.0), 1.0, 28.0, 28.0),
+        "slider.horizontal.3",
+        "Usage settings",
+        true,
+        inner.action(
+            |inner, ()| {
+                inner.data.borrow_mut().usage_settings_open = true;
+                inner.render(Panel::Usage);
+            },
+            (),
+        ),
+    );
+    gear.circular(false);
+    gear.setAccessibilityIdentifier(Some(objc2_foundation::ns_string!("Settings")));
+    gear.setAccessibilityLabel(Some(objc2_foundation::ns_string!("Usage settings")));
+    gear.setToolTip(Some(objc2_foundation::ns_string!("Usage settings")));
 
     let clock = Clock::new(state.preferences.usage.time);
     if stack {
@@ -791,19 +913,19 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
             crate::native::stack_card(
                 &doc,
                 rect(0.0, y, width, height),
-                TONES[slot],
+                Some(ACCENTS[slot]),
                 None,
                 content,
             );
-            y += height + GAP;
+            y += height + CARD_GAP;
         }
-        doc.setFrame(rect(0.0, 0.0, width, y - GAP));
+        doc.setFrame(rect(0.0, 0.0, width, y - CARD_GAP));
         tray.setDocumentView(Some(&doc));
         inner.remember_scroll(Panel::Usage, "stack", tray);
         return;
     }
 
-    let available = bounds.width - GAP * visible.len().saturating_sub(1) as f64;
+    let available = bounds.width - CARD_GAP * visible.len().saturating_sub(1) as f64;
     let minimum = 113.0_f64.min(available / visible.len() as f64);
     let slots: Vec<_> = visible
         .iter()
@@ -816,7 +938,7 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
         let scroll = card(
             root,
             rect(x, top, width, bounds.height - top),
-            TONES[slot],
+            Some(ACCENTS[slot]),
             None,
             content,
         );
@@ -829,7 +951,7 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
             let pair = sizes[index] + sizes[index + 1];
             divider(
                 root,
-                rect(x, top, GAP, bounds.height - top),
+                rect(x, top, CARD_GAP, bounds.height - top),
                 &format!("Resize {} and {} cards", NAMES[slot], NAMES[right]),
                 DividerRange {
                     value: width,
@@ -860,7 +982,7 @@ pub(crate) fn render(inner: &Rc<Inner>, root: &NSView, state: &State) {
                     });
                 },
             );
-            x += GAP;
+            x += CARD_GAP;
         }
     }
 }

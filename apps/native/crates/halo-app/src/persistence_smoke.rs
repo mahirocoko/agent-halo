@@ -14,6 +14,8 @@ use crate::product::Product;
 use crate::shell::{Shell, timer};
 
 const COMPLETION_PET: &str = "setup-completion-pet";
+const FINISH_DYNAMIC: &str = "setup-finish-dynamic-glass";
+const FINISH_OLED: &str = "setup-finish-oled-black";
 const FIRST_DIVIDER: &str = "Resize Codex and Antigravity cards";
 const SECOND_DIVIDER: &str = "Resize Antigravity and Claude Code cards";
 
@@ -30,6 +32,23 @@ pub(super) fn edit_usage(root: &NSView) -> Result<(), String> {
     // action adjusts the same weights as arrow-key and mouse input.
     if !unsafe { msg_send![&divider, accessibilityPerformIncrement] } {
         return Err("Usage divider did not accept the native increment".into());
+    }
+    Ok(())
+}
+
+pub(super) fn edit_setup_finish(root: &NSView) -> Result<(), String> {
+    if button_id(root, FINISH_DYNAMIC)?.state() != NSControlStateValueOn {
+        return Err("Fresh Setup did not default Shell finish to Dynamic Glass".into());
+    }
+    click(&*button_id(root, FINISH_OLED)?);
+    check_setup_finish(root)
+}
+
+pub(super) fn check_setup_finish(root: &NSView) -> Result<(), String> {
+    if button_id(root, FINISH_OLED)?.state() != NSControlStateValueOn
+        || button_id(root, FINISH_DYNAMIC)?.state() != NSControlStateValueOff
+    {
+        return Err("Remounted Setup did not restore OLED Black Shell finish preference".into());
     }
     Ok(())
 }
@@ -117,12 +136,14 @@ pub(super) fn verify_reopened(
             outcome.set(result).ok();
         } else {
             let result = mounted(&shell, Surface::Setup).and_then(|root| {
+                click(&*button_id(&root, "setup-display")?);
+                check_setup_finish(&root)?;
                 click(&*button_id(&root, "setup-pet")?);
                 check_setup(&root)
             });
             if result.is_ok() {
                 println!(
-                    "PASS fresh AppKit process {} restored Usage visibility, widths, all four cached snapshots, and Setup preference",
+                    "PASS fresh AppKit process {} restored Usage visibility, widths, all four cached snapshots, Shell finish, and Setup preference",
                     std::process::id()
                 );
             }

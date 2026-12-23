@@ -1,20 +1,19 @@
 use std::rc::Rc;
 
+use halo_design::tokens;
 use halo_system::local_services::{LocalService, LocalServiceKind};
 use objc2::MainThreadOnly;
-use objc2_app_kit::{NSAccessibility, NSTextAlignment, NSView};
+use objc2_app_kit::{NSAccessibility, NSCell, NSFont, NSTextAlignment, NSTextField, NSView};
 use objc2_foundation::NSString;
 
 use crate::controller::{Control, Inner, ListenerKey, State};
 use crate::model::{AgentHost, Panel, Pressure, bytes, cpu, pressure, widths};
 use crate::native::{
-    Canvas, Column, DividerRange, GAP, HEADER_CARD_TOP, button, card, divider, paint, rect,
-    scroller, stack_card, symbol_icon, text,
+    Canvas, Column, DividerRange, GAP, HEADER_CARD_TOP, button, card_with_id, color, divider,
+    dot_matrix, mono_text, paint, rect, scroller, segmented_led, stack_card_with_id, symbol_button,
+    symbol_icon, symbol_icon_regular, text, text_centered_semibold,
 };
 
-const SLATE: u32 = 0x9eafb9;
-const NAVY: u32 = 0x1a3350;
-const TEAL: u32 = 0x154038;
 const COMPACT_CONTENT_WIDTH: f64 = 616.0;
 
 fn layout(inner: &Rc<Inner>, root: &NSView, state: &State, panel: Panel) -> (f64, f64, f64) {
@@ -75,22 +74,25 @@ fn refresh(inner: &Rc<Inner>, parent: &NSView, width: f64, panel: Panel, busy: b
     };
     let label = format!("{} {name}", if busy { "Refreshing" } else { "Refresh" });
     if busy {
+        let compact = width < 164.0;
+        let status_w = if compact { 48.0 } else { 80.0 };
         let status = text(
             parent,
-            rect(width - 87.0, 0.0, 87.0, 25.0),
-            "Refreshing…",
+            rect((width - status_w).max(0.0), 3.0, status_w, 20.0),
+            if compact { "Sync…" } else { "Refreshing…" },
             10.0,
             true,
-            crate::native::DARK_INK,
+            tokens::INK_SECONDARY,
         );
         status.setAlignment(NSTextAlignment::Right);
         status.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         return;
     }
-    let button = button(
+    let _button = symbol_button(
         parent,
-        rect(width - 28.0, 0.0, 28.0, 25.0),
-        "↻",
+        rect((width - 28.0).max(0.0), 0.0, 28.0, 28.0),
+        "arrow.clockwise",
+        &label,
         true,
         inner.action(
             |inner, panel| {
@@ -100,20 +102,17 @@ fn refresh(inner: &Rc<Inner>, parent: &NSView, width: f64, panel: Panel, busy: b
             panel,
         ),
     );
-    let label = NSString::from_str(&label);
-    button.setAccessibilityLabel(Some(&label));
-    button.setAccessibilityIdentifier(Some(&label));
 }
 
 fn summary(column: &mut Column, title: &str, count: usize, tone: u32) {
     let right = (column.width - 28.0).max(0.0);
-    let frame = rect(right, column.y + 1.0, 26.0, 16.0);
+    let frame = rect(right, column.y + 2.0, 26.0, 16.0);
     paint(
         &column.view,
         frame,
         tone,
-        6.0,
-        if count > 0 { 0.8 } else { 0.35 },
+        8.0,
+        if count > 0 { 0.22 } else { 0.08 },
     );
     let amount = text(
         &column.view,
@@ -121,24 +120,97 @@ fn summary(column: &mut Column, title: &str, count: usize, tone: u32) {
         &count.to_string(),
         10.0,
         true,
-        column.ink,
+        if count > 0 { tone } else { column.muted },
     );
     amount.setAlignment(NSTextAlignment::Center);
     text(
         &column.view,
-        rect(0.0, column.y, right - 3.0, 18.0),
+        rect(0.0, column.y + 1.0, right - 4.0, 18.0),
         title,
         10.0,
         true,
         column.ink,
     );
-    column.gap(20.0);
+    column.gap(23.0);
+}
+
+fn empty_state(column: &mut Column, symbol: &str, title: &str, helper: &str) {
+    column.gap(28.0);
+    let icon_w = 30.0;
+    let icon_h = 26.0;
+    let icon_x = ((column.width - icon_w) / 2.0).max(0.0);
+    symbol_icon_regular(
+        &column.view,
+        rect(icon_x, column.y, icon_w, icon_h),
+        symbol,
+        22.0,
+        tokens::INK_SECONDARY,
+        0.45,
+    );
+    column.gap(icon_h + 10.0);
+    text_centered_semibold(
+        &column.view,
+        rect(0.0, column.y, column.width, 20.0),
+        title,
+        13.5,
+        column.ink,
+    );
+    column.gap(25.0);
+    let field =
+        NSTextField::wrappingLabelWithString(&NSString::from_str(helper), column.view.mtm());
+    field.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    field.setTextColor(Some(&color(column.muted, 1.0)));
+    field.setAlignment(NSTextAlignment::Center);
+    let text_w = (column.width - 24.0).clamp(120.0, 280.0).min(column.width);
+    let text_x = ((column.width - text_w) / 2.0).max(0.0);
+    let height = field
+        .cell()
+        .and_then(|cell| cell.downcast::<NSCell>().ok())
+        .map_or(18.0, |cell| {
+            cell.cellSizeForBounds(rect(0.0, 0.0, text_w, 90.0)).height
+        })
+        .clamp(16.0, 90.0)
+        .ceil();
+    field.setFrame(rect(text_x, column.y, text_w, height));
+    column.view.addSubview(&field);
+    column.gap(height + 16.0);
+}
+
+fn cpu_dot_matrix(cpu_values: &[f64], columns: usize) -> Vec<f64> {
+    let mut out = vec![0.0; columns];
+    if cpu_values.is_empty() || columns == 0 {
+        return out;
+    }
+    let peak = cpu_values
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max)
+        .max(100.0);
+    // Distribute actual live host samples across the columns without inventing synthetic load.
+    for (i, slot) in out.iter_mut().enumerate() {
+        let sample_idx = i * cpu_values.len() / columns;
+        let sample = cpu_values[sample_idx];
+        *slot = if sample > 0.0 {
+            (sample / peak).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    if let Some(last) = out.last_mut() {
+        let max_cpu = cpu_values.iter().copied().fold(0.0_f64, f64::max);
+        *last = if max_cpu > 0.0 {
+            (max_cpu / peak).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    out
 }
 
 pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
     let (overview_width, detail_width, height) = layout(inner, root, state, Panel::Runtime);
-    let mut overview = Column::new(root.mtm(), overview_width - 18.0, true);
-    let mut detail = Column::new(root.mtm(), detail_width - 18.0, false);
+    let mut overview = Column::new(root.mtm(), overview_width - 20.0, false);
+    let mut detail = Column::new(root.mtm(), detail_width - 20.0, false);
 
     let pending = state.runtime_loading();
     let ended = state.ended.len();
@@ -177,6 +249,25 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
         .filter(|(_, _, level, _)| *level == Pressure::Unavailable)
         .count();
 
+    let cpu_samples: Vec<f64> = rows
+        .iter()
+        .filter_map(|(_, snapshot, _, _)| {
+            let sample =
+                (*snapshot).filter(|s| s.status == crate::runtime_usage::RuntimeUsageStatus::Ok)?;
+            let host = sample
+                .host
+                .as_ref()
+                .and_then(|m| m.cpu_percent)
+                .unwrap_or(0.0);
+            let kids = sample
+                .children
+                .as_ref()
+                .and_then(|m| m.cpu_percent)
+                .unwrap_or(0.0);
+            Some(host + kids)
+        })
+        .collect();
+
     refresh(
         inner,
         &overview.view,
@@ -186,33 +277,81 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
     );
     symbol_icon(
         &overview.view,
-        rect(0.0, 2.0, 16.0, 16.0),
+        rect(0.0, 5.0, 16.0, 16.0),
         "cpu",
-        13.0,
-        overview.ink,
-        0.85,
+        13.5,
+        tokens::ACCENT_RUNTIME,
+        0.96,
     );
+    let trailing_reserve = if pending {
+        if overview.width < 164.0 { 74.0 } else { 106.0 }
+    } else {
+        54.0
+    };
     text(
         &overview.view,
         rect(
             21.0,
-            2.0,
-            (overview.width - if pending { 112.0 } else { 54.0 }).max(20.0),
-            18.0,
+            4.0,
+            (overview.width - trailing_reserve).max(16.0),
+            20.0,
         ),
-        "Overview",
-        12.0,
+        "Runtime",
+        14.0,
         true,
+        tokens::ACCENT_RUNTIME,
+    );
+    overview.gap(34.0);
+    let count_str = rows.len().to_string();
+    let count_w = (count_str.len() as f64 * 19.5).clamp(24.0, 78.0);
+    mono_text(
+        &overview.view,
+        rect(0.0, overview.y, count_w, 36.0),
+        &count_str,
+        32.0,
         overview.ink,
     );
-    overview.gap(22.0);
-    overview.title(&rows.len().to_string(), 30.0);
-    overview.note("official agent hosts");
-    overview.gap(8.0);
-    summary(&mut overview, "Critical", critical, 0xffa6ad);
-    summary(&mut overview, "Elevated or high", warning, 0xf0d49a);
-    summary(&mut overview, "Unavailable", unavailable, 0xc6ced4);
-    overview.gap(6.0);
+    text(
+        &overview.view,
+        rect(
+            count_w + 6.0,
+            overview.y + 15.0,
+            (overview.width - count_w - 6.0).max(20.0),
+            16.0,
+        ),
+        "official hosts",
+        10.5,
+        false,
+        overview.muted,
+    );
+    overview.gap(50.0);
+    let dot_cols = if overview.width > 260.0 {
+        ((overview.width / 11.0).floor() as usize).clamp(18, 42)
+    } else {
+        18
+    };
+    dot_matrix(
+        &overview.view,
+        rect(0.0, overview.y, overview.width, 48.0),
+        cpu_dot_matrix(&cpu_samples, dot_cols),
+        5,
+        tokens::ACCENT_RUNTIME,
+    );
+    overview.gap(64.0);
+    summary(&mut overview, "Critical", critical, tokens::STATUS_DANGER);
+    summary(
+        &mut overview,
+        "Elevated or high",
+        warning,
+        tokens::STATUS_WARNING,
+    );
+    summary(
+        &mut overview,
+        "Unavailable",
+        unavailable,
+        tokens::STATUS_NEUTRAL,
+    );
+    overview.gap(10.0);
     if ended > 0 {
         overview.note(&format!("{ended} ended hidden"));
     }
@@ -226,18 +365,24 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
     }
     if rows.is_empty() {
         if ended > 0 {
-            detail.title("No live agent processes", 13.0);
-            detail.note(&format!("{ended} ended runtime records hidden"));
+            empty_state(
+                &mut detail,
+                "cpu",
+                "No live agent processes",
+                &format!("{ended} ended runtime records hidden"),
+            );
         } else {
-            detail.title("No running official agent processes", 13.0);
-            detail.note(
+            empty_state(
+                &mut detail,
+                "cpu",
+                "No running official agent processes",
                 "Codex, Claude Code, Cursor, and Antigravity processes appear here automatically.",
             );
         }
     }
 
     for (group, snapshot, level, reason) in rows {
-        let mut row = Column::new(root.mtm(), (detail.width - 16.0).max(1.0), false);
+        let mut row = Column::new(root.mtm(), (detail.width - 20.0).max(1.0), false);
         let trailing = if level == Pressure::Unavailable {
             28.0
         } else {
@@ -297,6 +442,25 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
             snapshot.filter(|sample| sample.status == crate::runtime_usage::RuntimeUsageStatus::Ok);
         let host = snapshot.and_then(|s| s.host.as_ref());
         let children = snapshot.and_then(|s| s.children.as_ref());
+        let combined_cpu = host.and_then(|m| m.cpu_percent).unwrap_or(0.0)
+            + children.and_then(|m| m.cpu_percent).unwrap_or(0.0);
+        if host.is_some() || children.is_some() {
+            row.gap(2.0);
+            let segs = ((row.width / 10.0).floor() as usize).clamp(10, 22);
+            let bar_color = match level {
+                Pressure::Critical => tokens::STATUS_DANGER,
+                Pressure::Elevated | Pressure::High => tokens::STATUS_WARNING,
+                _ => tokens::ACCENT_RUNTIME,
+            };
+            segmented_led(
+                &row.view,
+                rect(0.0, row.y, row.width, 6.0),
+                (combined_cpu / 200.0).clamp(0.0, 1.0),
+                segs,
+                bar_color,
+            );
+            row.gap(11.0);
+        }
         let host_title = group.common_host.map_or("Agent host", AgentHost::label);
         row.row(
             host_title,
@@ -316,7 +480,7 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
             ),
         );
         row.note(&format!("{reason} · PID {}", group.key.0));
-        detail.inset(row, 0xffffff, 0.06, 8.0);
+        detail.inset_glass(row, 0xffffff, 0.05, 0.08, 10.0, 10.0);
     }
 
     mount_cards(inner, root, Panel::Runtime, height, overview, detail);
@@ -360,7 +524,7 @@ fn service_row(
     detail: &Column,
     service: &LocalService,
 ) -> Column {
-    let mut row = Column::new(detail.view.mtm(), (detail.width - 16.0).max(1.0), false);
+    let mut row = Column::new(detail.view.mtm(), (detail.width - 20.0).max(1.0), false);
     let key = ListenerKey::new(service);
     let expanded = state.expanded.as_ref() == Some(&key);
     let name = service
@@ -396,12 +560,12 @@ fn service_row(
         &row.view,
         rect(1.0, 8.0, 6.0, 6.0),
         if service.web_frontend {
-            0xa8dfb8
+            tokens::STATUS_HEALTHY
         } else {
-            0xe2f3ec
+            tokens::STATUS_NEUTRAL
         },
         3.0,
-        if service.web_frontend { 1.0 } else { 0.3 },
+        if service.web_frontend { 1.0 } else { 0.45 },
     );
     if open {
         let launch = button(
@@ -509,23 +673,27 @@ fn service_row(
                 "Stop process",
             )
         };
-        row.note(&warning);
-        row.buttons(
-            2,
-            0,
+        let mut callout = Column::new(row.view.mtm(), (row.width - 16.0).max(1.0), false);
+        callout.note(&warning);
+        let btn_gap = 6.0;
+        let half_w = ((callout.width - btn_gap) / 2.0).max(1.0);
+        button(
+            &callout.view,
+            rect(0.0, callout.y, half_w, 24.0),
             "Cancel",
             true,
             inner.action(Inner::cancel_confirmation, ()),
         );
-        row.buttons(
-            2,
-            1,
+        button(
+            &callout.view,
+            rect(half_w + btn_gap, callout.y, half_w, 24.0),
             confirm,
             state.controls_ready(),
             inner.action(Inner::confirm, (key, *mode)),
         )
         .destructive();
-        row.gap(25.0);
+        callout.gap(25.0);
+        row.inset_tinted(callout, 0x261215, 0.24, 8.0);
     } else if !state.session_targets_known() {
         row.note("Waiting for trusted session identities");
     } else if service.control_available && service.process_start_time_ms.is_some() {
@@ -559,8 +727,8 @@ fn service_row(
 
 pub(crate) fn render_services(inner: &Rc<Inner>, root: &NSView, state: &State) {
     let (overview_width, detail_width, height) = layout(inner, root, state, Panel::Services);
-    let mut overview = Column::new(root.mtm(), overview_width - 18.0, true);
-    let mut detail = Column::new(root.mtm(), detail_width - 18.0, false);
+    let mut overview = Column::new(root.mtm(), overview_width - 20.0, false);
+    let mut detail = Column::new(root.mtm(), detail_width - 20.0, false);
     let mut groups: [Vec<&LocalService>; 3] = Default::default();
     for service in &state.services {
         let group = if service.web_frontend {
@@ -592,36 +760,80 @@ pub(crate) fn render_services(inner: &Rc<Inner>, root: &NSView, state: &State) {
     );
     symbol_icon(
         &overview.view,
-        rect(0.0, 2.0, 16.0, 16.0),
+        rect(0.0, 5.0, 16.0, 16.0),
         "server.rack",
-        13.0,
-        overview.ink,
-        0.85,
+        13.5,
+        tokens::ACCENT_SERVICES,
+        0.96,
     );
+    let services_reserve = if services_busy {
+        if overview.width < 164.0 { 74.0 } else { 106.0 }
+    } else {
+        54.0
+    };
     text(
         &overview.view,
         rect(
             21.0,
-            2.0,
-            (overview.width - if services_busy { 112.0 } else { 54.0 }).max(20.0),
-            18.0,
+            4.0,
+            (overview.width - services_reserve).max(16.0),
+            20.0,
         ),
-        "Overview",
-        12.0,
+        "Services",
+        14.0,
         true,
+        tokens::ACCENT_SERVICES,
+    );
+    overview.gap(34.0);
+    let total_listeners = state.services.len();
+    let count_str = total_listeners.to_string();
+    let count_w = (count_str.len() as f64 * 19.5).clamp(24.0, 78.0);
+    mono_text(
+        &overview.view,
+        rect(0.0, overview.y, count_w, 36.0),
+        &count_str,
+        32.0,
         overview.ink,
     );
-    overview.gap(22.0);
-    overview.title(&state.services.len().to_string(), 30.0);
-    overview.note("local listeners");
-    overview.gap(8.0);
-    for (label, group) in ["Web frontends", "Agent services", "Other listeners"]
-        .into_iter()
-        .zip(&groups)
+    text(
+        &overview.view,
+        rect(
+            count_w + 6.0,
+            overview.y + 15.0,
+            (overview.width - count_w - 6.0).max(20.0),
+            16.0,
+        ),
+        "local listeners",
+        10.5,
+        false,
+        overview.muted,
+    );
+    overview.gap(50.0);
+    let segs = ((overview.width / 10.0).floor() as usize).clamp(10, 18);
+    let health_fraction = if total_listeners == 0 {
+        0.0
+    } else {
+        (groups[0].len() + groups[1].len()) as f64 / total_listeners as f64
+    };
+    segmented_led(
+        &overview.view,
+        rect(0.0, overview.y, overview.width, 8.0),
+        health_fraction.max(if total_listeners > 0 { 0.12 } else { 0.0 }),
+        segs,
+        tokens::ACCENT_SERVICES,
+    );
+    overview.gap(24.0);
+    for ((label, tone), group) in [
+        ("Web frontends", tokens::STATUS_HEALTHY),
+        ("Agent services", tokens::ACCENT_SERVICES),
+        ("Other listeners", tokens::STATUS_NEUTRAL),
+    ]
+    .into_iter()
+    .zip(&groups)
     {
-        summary(&mut overview, label, group.len(), 0xc3d9d7);
+        summary(&mut overview, label, group.len(), tone);
     }
-    overview.gap(6.0);
+    overview.gap(10.0);
     if loading {
         overview.note(if state.services.is_empty() {
             "Checking local listeners…"
@@ -643,8 +855,12 @@ pub(crate) fn render_services(inner: &Rc<Inner>, root: &NSView, state: &State) {
         detail.note(message);
     }
     if state.services.is_empty() && !loading && state.service_error.is_none() {
-        detail.title("No local listeners detected", 13.0);
-        detail.note("Start a local service to see it here.");
+        empty_state(
+            &mut detail,
+            "server.rack",
+            "No local listeners detected",
+            "Start a local service to see it here.",
+        );
     }
     for (label, group) in [
         "Detected web frontends",
@@ -660,11 +876,13 @@ pub(crate) fn render_services(inner: &Rc<Inner>, root: &NSView, state: &State) {
         detail.title(&format!("{label}  ·  {}", group.len()), 11.0);
         detail.gap(3.0);
         for service in group {
-            detail.inset(
+            detail.inset_glass(
                 service_row(inner, state, &detail, service),
                 0xffffff,
-                0.09,
-                8.0,
+                0.05,
+                0.08,
+                10.0,
+                10.0,
             );
         }
     }
@@ -680,14 +898,14 @@ fn mount_cards(
     overview: Column,
     detail: Column,
 ) {
-    let (title, detail_header, tone) = if panel == Panel::Runtime {
-        ("Runtime", ("LIVE MONITOR", "Process pressure"), NAVY)
+    let (title, detail_title, accent) = if panel == Panel::Runtime {
+        ("Runtime", "Process pressure", tokens::ACCENT_RUNTIME)
     } else {
-        ("Services", ("LOCAL MACHINE", "Listening services"), TEAL)
+        ("Services", "Listening services", tokens::ACCENT_SERVICES)
     };
     let width = root.bounds().size.width;
     if width <= COMPACT_CONTENT_WIDTH {
-        let overview_height = (overview.y + HEADER_CARD_TOP + 8.0).max(210.0);
+        let overview_height = (overview.y + 24.0).max(210.0);
         let detail_height = (detail.y + HEADER_CARD_TOP + 8.0).max(420.0);
         let tray = scroller(root, rect(0.0, 0.0, width, height), false);
         tray.setAccessibilityIdentifier(Some(&NSString::from_str(&format!("{title} tray"))));
@@ -695,38 +913,42 @@ fn mount_cards(
             root.mtm(),
             rect(0.0, 0.0, width, overview_height + GAP + detail_height),
         );
-        stack_card(
+        stack_card_with_id(
             &doc,
             rect(0.0, 0.0, width, overview_height),
-            SLATE,
-            Some(("MONITOR", title)),
+            Some(accent),
+            None,
+            Some(title),
             overview,
         );
-        stack_card(
+        stack_card_with_id(
             &doc,
             rect(0.0, overview_height + GAP, width, detail_height),
-            tone,
-            Some(detail_header),
+            Some(accent),
+            Some(("", detail_title)),
+            Some(detail_title),
             detail,
         );
         tray.setDocumentView(Some(&doc));
         inner.remember_scroll(panel, "tray", tray);
         return;
     }
-    let overview_width = overview.width + 18.0;
-    let detail_width = detail.width + 18.0;
-    let overview = card(
+    let overview_width = overview.width + 20.0;
+    let detail_width = detail.width + 20.0;
+    let overview = card_with_id(
         root,
         rect(0.0, 0.0, overview_width, height),
-        SLATE,
-        Some(("MONITOR", title)),
+        Some(accent),
+        None,
+        Some(title),
         overview,
     );
-    let detail = card(
+    let detail = card_with_id(
         root,
         rect(overview_width + GAP, 0.0, detail_width, height),
-        tone,
-        Some(detail_header),
+        Some(accent),
+        Some(("", detail_title)),
+        Some(detail_title),
         detail,
     );
     inner.remember_scroll(panel, "overview", overview);

@@ -1,28 +1,34 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use halo_design::{icons, tokens};
 use halo_pet::{Presence, SpriteFrame, SpriteRenderer, SpriteSurface};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSControlStateValueOff, NSControlStateValueOn, NSFontWeightSemibold, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSPopUpButton, NSResponder,
-    NSTextField, NSView,
+    NSControlStateValueOff, NSControlStateValueOn, NSFontWeightSemibold, NSImageView,
+    NSPopUpButton, NSResponder, NSTextField, NSView,
 };
-use objc2_foundation::{NSObject, NSRect, NSString};
+use objc2_foundation::{NSObject, NSRect};
 
 use super::controls::{ButtonStyle, Control, FlippedView, LabelKind, label, line_height, rect};
-use super::paint::{Mark, ink};
+use super::paint::Mark;
 use super::{Confirmation, Inner};
 use crate::{
     AssertionStatus, AwakeMode, AwakeTarget, BatteryPreference, ClosedLidStatus, DisplayStatus,
     MOTION_STATES, Motion, MotionMap, PartCategory, Permission, PermissionStatus, PetIdentity,
     PetPreviewStatus, PetSize, PreferenceEdit, SetupAction, SetupSection, SetupSettings,
-    SetupStatus,
+    SetupStatus, ShellFinish,
 };
 
 pub(super) const THRESHOLD_ID: &str = "setup-battery-threshold";
 const GAP: f64 = 8.0;
+const PAGE_PAD_X: f64 = 16.0;
+const PAGE_TOP_PAD: f64 = 14.0;
+const PAGE_BOTTOM_PAD: f64 = 16.0;
+const HEADING_AFTER_GAP: f64 = 14.0;
+const SETTING_ROW_GAP: f64 = 12.0;
+const SUBHEADING_BEFORE_GAP: f64 = 18.0;
 const CONTROL_HEIGHT: f64 = 28.0;
 const THUMBNAIL: f64 = 42.0;
 const ICON_SIZE: f64 = 15.0;
@@ -121,19 +127,20 @@ impl Page {
     }
 
     pub(super) fn layout(&self, width: f64) {
-        let content = (width - 28.0).max(0.0);
-        let mut y = 8.0;
+        let content = (width - 2.0 * PAGE_PAD_X).max(0.0);
+        let mut y = PAGE_TOP_PAD;
         let mut marks = Vec::with_capacity(self.rows.len());
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
+            let next_style = self.rows.get(index + 1).map(|next| next.style);
             let top = y;
             let padding = if matches!(row.style, RowStyle::Confirmation) {
                 10.0
             } else {
                 0.0
             };
-            let left = 14.0 + padding;
+            let left = PAGE_PAD_X + padding;
             let row_width = (content - 2.0 * padding).max(0.0);
-            y += padding + 4.0;
+            y += padding;
             let start = y;
             let group_width = row
                 .controls
@@ -158,7 +165,7 @@ impl Page {
             };
             y += position_label(&row.title, left + inset, y, copy_width - inset);
             if let Some(detail) = &row.detail {
-                y += 2.0;
+                y += 3.0;
                 y += position_label(detail, left + inset, y, copy_width - inset);
             }
             if row.thumbnail.is_some() {
@@ -172,13 +179,13 @@ impl Page {
             let mut control_y = if beside {
                 start + ((y - start - CONTROL_HEIGHT) / 2.0).max(0.0)
             } else {
-                y + 5.0
+                y + 6.0
             };
             for control in &row.controls {
                 let width = control.width.min(row_width);
                 if x > left && x + width > left + row_width + 0.5 {
                     x = left;
-                    control_y += CONTROL_HEIGHT + 3.0;
+                    control_y += CONTROL_HEIGHT + 4.0;
                 }
                 control
                     .view
@@ -186,19 +193,33 @@ impl Page {
                 x += width + GAP;
                 y = y.max(control_y + CONTROL_HEIGHT);
             }
-            y += padding + 7.0;
+            y += padding;
             match row.style {
-                RowStyle::Heading => y += 2.0,
-                RowStyle::Setting => {
-                    marks.push(Mark::Separator(rect(left, y - 2.0, row_width, 0.5)))
-                }
+                RowStyle::Heading => y += HEADING_AFTER_GAP,
+                RowStyle::Setting => match next_style {
+                    Some(RowStyle::Setting) => {
+                        marks.push(Mark::Separator(rect(
+                            left,
+                            y + SETTING_ROW_GAP / 2.0,
+                            row_width,
+                            0.5,
+                        )));
+                        y += SETTING_ROW_GAP;
+                    }
+                    Some(RowStyle::Heading) => y += SUBHEADING_BEFORE_GAP,
+                    Some(RowStyle::Confirmation) => y += SETTING_ROW_GAP,
+                    None => {}
+                },
                 RowStyle::Confirmation => {
-                    marks.push(Mark::Confirmation(rect(14.0, top, content, y - top)));
-                    y += 8.0;
+                    marks.push(Mark::Confirmation(rect(PAGE_PAD_X, top, content, y - top)));
+                    if next_style.is_some() {
+                        y += SETTING_ROW_GAP;
+                    }
                 }
             }
         }
-        self.view.setFrame(rect(0.0, 0.0, width, y + 9.0));
+        self.view
+            .setFrame(rect(0.0, 0.0, width, y + PAGE_BOTTOM_PAD));
         self.view.set_marks(marks);
     }
 }
@@ -253,28 +274,17 @@ impl Builder<'_> {
             field
         });
         let icon = symbol.and_then(|name| {
-            if !objc2::available!(macos = 11.0) {
-                return None;
-            }
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(name),
-                None,
-            )?;
-            image.setTemplate(true);
-            let view = NSImageView::initWithFrame(NSImageView::alloc(self.mtm()), NSRect::ZERO);
-            view.setImage(Some(&image));
-            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
             // SAFETY: AppKit font weights are process-lifetime constants.
             let weight = unsafe { NSFontWeightSemibold };
-            view.setSymbolConfiguration(Some(
-                &NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, weight),
-            ));
-            if objc2::available!(macos = 10.14) {
-                view.setContentTintColor(Some(&ink(0.80)));
-            }
-            view.setAccessibilityElement(false);
-            self.page.view.addSubview(&view);
-            Some(view)
+            icons::sf_symbol_view(
+                &self.page.view,
+                NSRect::ZERO,
+                name,
+                12.5,
+                weight,
+                tokens::INK_PRIMARY,
+                0.88,
+            )
         });
         for control in &controls {
             self.page.view.addSubview(&control.view);
@@ -651,6 +661,39 @@ impl Builder<'_> {
     }
 
     fn display(&mut self, settings: &SetupSettings, status: &SetupStatus) {
+        let finish_button = |finish: ShellFinish, id: &'static str, title: &str| {
+            let weak = self.inner.weak.clone();
+            Control::toggle_button(
+                self.mtm(),
+                id,
+                title,
+                &format!("Shell finish: {title}"),
+                self.editable,
+                settings.shell_finish == finish,
+                move || {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.save(PreferenceEdit::ShellFinish(finish));
+                    }
+                },
+            )
+        };
+        self.icon_row(
+            "circle.lefthalf.filled",
+            "Shell finish",
+            "Dynamic Glass melts black at the camera into glass below; OLED Black stays pure black",
+            vec![
+                finish_button(
+                    ShellFinish::DynamicGlass,
+                    "setup-finish-dynamic-glass",
+                    "Dynamic Glass",
+                ),
+                finish_button(
+                    ShellFinish::OledBlack,
+                    "setup-finish-oled-black",
+                    "OLED Black",
+                ),
+            ],
+        );
         let refresh = self.action(
             "setup-refresh-displays",
             "Refresh",

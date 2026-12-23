@@ -52,7 +52,7 @@ pub(crate) fn start(
         HoverExpanded,
         HoverCollapsed,
         KeyboardEntry,
-        Route(Surface::Usage),
+        Route(Surface::Focus),
         Route(Surface::Runtime),
         Route(Surface::Services),
         Route(Surface::Setup),
@@ -200,9 +200,9 @@ fn exercise(
             shell.pointer(Pointer::Entered);
         }
         Step::HoverExpanded => {
-            check_route(shell, Surface::Focus)?;
+            check_route(shell, Surface::Usage)?;
             verify(!shell.notch.isKeyWindow(), "hover made the notch key")?;
-            capture(shell.view.view(), captures, "02-focus")?;
+            capture(shell.view.view(), captures, "02-usage")?;
             println!(
                 "hover expanded={:.0}x{:.0} key=false",
                 shell.notch.frame().size.width,
@@ -225,26 +225,26 @@ fn exercise(
             menu.performActionForItemAtIndex(0);
         }
         Step::KeyboardEntry => {
-            check_route(shell, Surface::Focus)?;
+            check_route(shell, Surface::Usage)?;
             verify(
                 shell.notch.isKeyWindow(),
                 "explicit tray Open did not make the notch key",
             )?;
             verify(
                 shell.notch.firstResponder().is_some_and(|responder| {
-                    let button: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Focus);
+                    let button: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Usage);
                     std::ptr::eq(&*responder, button)
                 }),
-                "explicit tray Open did not focus the Focus control",
+                "explicit tray Open did not focus the Usage control",
             )?;
-            println!("tray open key=true first-responder=Focus foreground={current_pid:?}");
+            println!("tray open key=true first-responder=Usage foreground={current_pid:?}");
             for (code, route) in [
-                (124, Surface::Usage),
-                (123, Surface::Focus),
+                (124, Surface::Focus),
+                (123, Surface::Usage),
                 (123, Surface::Services),
-                (115, Surface::Focus),
+                (115, Surface::Usage),
                 (119, Surface::Services),
-                (115, Surface::Focus),
+                (115, Surface::Usage),
             ] {
                 send_key(shell, "\u{f700}", code)?;
                 let responder: &objc2_app_kit::NSResponder = shell.view.button_for(route);
@@ -259,7 +259,7 @@ fn exercise(
             }
             println!("native roving keys select and focus tabs, including wrap and Home/End");
             send_key(shell, "\t", 48)?;
-            let focused: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Usage);
+            let focused: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Focus);
             verify(
                 shell
                     .notch
@@ -268,7 +268,7 @@ fn exercise(
                 "Tab did not move focus to the next native control",
             )?;
             send_key(shell, " ", 49)?;
-            println!("keyboard Tab → Usage and Space activated the route");
+            println!("keyboard Tab → Focus and Space activated the route");
         }
         Step::Route(route) => {
             check_route(shell, route)?;
@@ -284,8 +284,8 @@ fn exercise(
                 &format!("route-{}", route.title().to_lowercase()),
             )?;
             match route {
-                Surface::Focus => shell.view.button_for(Surface::Usage).activate(),
-                Surface::Usage => shell.view.button_for(Surface::Runtime).activate(),
+                Surface::Usage => shell.view.button_for(Surface::Focus).activate(),
+                Surface::Focus => shell.view.button_for(Surface::Runtime).activate(),
                 Surface::Runtime => shell.view.button_for(Surface::Services).activate(),
                 Surface::Services => shell.view.button_for(Surface::Setup).activate(),
                 Surface::Setup => {

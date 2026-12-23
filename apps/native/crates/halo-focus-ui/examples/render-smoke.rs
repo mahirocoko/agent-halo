@@ -215,6 +215,10 @@ fn main() {
         )
     };
     unsafe { window.setReleasedWhenClosed(false) };
+    window.setBackgroundColor(Some(&halo_design::paint::color(
+        halo_design::tokens::SHELL_BG,
+        1.0,
+    )));
     let events = Rc::new(RefCell::new(Vec::<FocusIntent>::new()));
     let focus = FocusView::new(
         mtm,

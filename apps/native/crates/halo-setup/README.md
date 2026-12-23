@@ -1,6 +1,6 @@
 # Native Setup
 
-`halo-setup` is a standalone crate for the AppKit Setup route. It uses the shared `halo-store` schema and the native Pet catalog. The mounted view expects the shell's parchment board and provides compact tabs or a wider resizable split view.
+`halo-setup` is a standalone crate for the AppKit Setup route. It uses the shared `halo-design` Native macOS Liquid Glass tokens, the `halo-store` schema, and the native Pet catalog. The mounted view renders over the shell's vibrancy backdrop and provides compact tabs or a wider resizable split view.
 
 ## Mounting and runtime ownership
 

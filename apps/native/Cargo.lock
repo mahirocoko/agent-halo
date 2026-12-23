@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "halo-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "halo-companion",
@@ -360,6 +360,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "halo-design"
+version = "0.1.0"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+]
+
+[[package]]
 name = "halo-focus"
 version = "0.1.0"
 dependencies = [
@@ -378,6 +387,7 @@ name = "halo-focus-ui"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "halo-design",
  "halo-focus",
  "objc2",
  "objc2-app-kit",
@@ -410,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "halo-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -432,6 +442,7 @@ dependencies = [
 name = "halo-setup"
 version = "0.1.0"
 dependencies = [
+ "halo-design",
  "halo-pet",
  "halo-store",
  "objc2",
@@ -469,6 +480,7 @@ dependencies = [
 name = "halo-system-ui"
 version = "0.1.0"
 dependencies = [
+ "halo-design",
  "halo-system",
  "objc2",
  "objc2-app-kit",
@@ -479,8 +491,10 @@ dependencies = [
 
 [[package]]
 name = "halo-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "block2",
+ "halo-design",
  "halo-platform",
  "objc2",
  "objc2-app-kit",

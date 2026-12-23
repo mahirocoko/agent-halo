@@ -2,7 +2,7 @@
 
 use halo_setup::{
     AwakeMode, AwakeTarget, BatteryPreference, BodyState, DisplayPreference, Motion, PartCategory,
-    PetIdentity, PetSize, PreferenceEdit, SetupSettings, Store,
+    PetIdentity, PetSize, PreferenceEdit, SetupSettings, ShellFinish, Store,
 };
 use halo_store::{Error, LegacyImport, LegacyNativeFiles, SettingKey};
 
@@ -15,6 +15,7 @@ fn setup_edits_round_trip_through_the_shared_store() {
     assert_eq!(defaults.display_awake, AwakeMode::Off);
     assert_eq!(defaults.system_awake, AwakeMode::Agent);
     assert_eq!(defaults.battery, BatteryPreference::default());
+    assert_eq!(defaults.shell_finish, ShellFinish::DynamicGlass);
     assert_eq!(defaults.pet, PetIdentity::HaloBot);
     assert_eq!(defaults.pet_size, PetSize::Large);
     assert!(defaults.completion_pet);
@@ -152,4 +153,23 @@ fn display_automatic_is_an_explicit_reset_and_survives_import() {
     assert_eq!(report.conflicts, [SettingKey::DisplayPreference]);
     assert!(report.imported.is_empty());
     assert_eq!(SetupSettings::read(&store).unwrap(), settings);
+}
+
+#[test]
+fn shell_finish_defaults_to_dynamic_glass_and_persists() {
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path().join("prefs");
+    let store = Store::open(&directory).unwrap();
+    let defaults = SetupSettings::read(&store).unwrap();
+    assert_eq!(defaults.shell_finish, ShellFinish::DynamicGlass);
+
+    let oled = defaults
+        .save(&store, &PreferenceEdit::ShellFinish(ShellFinish::OledBlack))
+        .unwrap();
+    assert_eq!(oled.shell_finish, ShellFinish::OledBlack);
+
+    let reopened = Store::open(&directory).unwrap();
+    let reread = SetupSettings::read(&reopened).unwrap();
+    assert_eq!(reread.shell_finish, ShellFinish::OledBlack);
+    assert_eq!(reread, oled);
 }

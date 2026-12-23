@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
@@ -6,12 +6,14 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSButton, NSCellImagePosition, NSColor, NSControl, NSEvent,
-    NSFont, NSFontWeight, NSFontWeightMedium, NSGraphicsContext, NSImage,
-    NSImageSymbolConfiguration, NSResponder, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSAccessibility, NSButton, NSCellImagePosition, NSColor, NSControl, NSEvent, NSFont,
+    NSFontWeight, NSFontWeightMedium, NSFontWeightSemibold, NSForegroundColorAttributeName,
+    NSImage, NSImageSymbolConfiguration, NSResponder, NSTextAlignment, NSTextField, NSTrackingArea,
     NSTrackingAreaOptions, NSView,
 };
-use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSDictionary, NSObject, NSPoint, NSRect, NSString};
+
+pub(crate) use halo_design::paint::{clear_rect as clear, color, fill_rounded as round_rect, rect};
 
 use crate::Pointer;
 
@@ -20,6 +22,7 @@ type Paint = Box<dyn Fn(NSRect)>;
 pub(crate) struct CanvasState {
     paint: RefCell<Option<Paint>>,
     pointer: Option<Rc<dyn Fn(Pointer)>>,
+    passthrough: bool,
 }
 
 define_class!(
@@ -34,6 +37,15 @@ define_class!(
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> *mut NSView {
+            if self.ivars().passthrough {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: Forward normal hit-testing to NSView.
+            unsafe { msg_send![super(self), hitTest: point] }
         }
 
         #[unsafe(method(drawRect:))]
@@ -65,10 +77,24 @@ impl Canvas {
         bounds: NSRect,
         pointer: Option<Rc<dyn Fn(Pointer)>>,
     ) -> Retained<Self> {
+        Self::build(mtm, bounds, pointer, false)
+    }
+
+    pub(crate) fn overlay(mtm: MainThreadMarker, bounds: NSRect) -> Retained<Self> {
+        Self::build(mtm, bounds, None, true)
+    }
+
+    fn build(
+        mtm: MainThreadMarker,
+        bounds: NSRect,
+        pointer: Option<Rc<dyn Fn(Pointer)>>,
+        passthrough: bool,
+    ) -> Retained<Self> {
         let tracking = pointer.is_some();
         let this = Self::alloc(mtm).set_ivars(CanvasState {
             paint: RefCell::default(),
             pointer,
+            passthrough,
         });
         // SAFETY: NSView's designated initializer with the supplied frame.
         let view: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: bounds] };
@@ -99,6 +125,10 @@ impl Canvas {
 
 pub struct ButtonState {
     action: Box<dyn Fn()>,
+    label: String,
+    symbol: Option<String>,
+    text_mode: Cell<bool>,
+    tab_state: Cell<Option<(bool, bool, u32)>>,
 }
 
 define_class!(
@@ -131,48 +161,108 @@ impl ActionButton {
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(ButtonState {
             action: Box::new(action),
+            label: title.to_owned(),
+            symbol: symbol.map(str::to_owned),
+            text_mode: Cell::new(symbol.is_none()),
+            tab_state: Cell::new(None),
         });
         // SAFETY: NSButton's designated initializer and a target kept alive by the control itself.
         let button: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
-        let title = NSString::from_str(title);
-        button.setTitle(&title);
-        button.setAccessibilityLabel(Some(&title));
-        button.setToolTip(Some(&title));
-        if let Some(symbol) = symbol {
-            button.setBordered(false);
-            let image = if objc2::available!(macos = 11.0) {
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    &NSString::from_str(symbol),
-                    Some(&title),
-                )
-            } else {
-                None
-            };
-            if let Some(image) = image {
-                button.setTitle(&NSString::from_str(""));
-                button.setImagePosition(NSCellImagePosition::ImageOnly);
-                // SAFETY: AppKit font weight constants are process-lifetime immutable values.
-                let weight = unsafe { NSFontWeightMedium };
-                let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
-                    if symbol == "xmark" { 11.5 } else { 13.0 },
-                    weight,
-                );
-                let configured = image.imageWithSymbolConfiguration(&config);
-                button.setImage(configured.as_deref().or(Some(&image)));
-            } else {
-                let glyph = if symbol == "xmark" {
-                    "×".to_owned()
-                } else {
-                    title.to_string().chars().take(1).collect()
-                };
-                button.setTitle(&NSString::from_str(&glyph));
-            }
+        let title_ns = NSString::from_str(title);
+        button.setTitle(&title_ns);
+        button.setAccessibilityLabel(Some(&title_ns));
+        button.setToolTip(Some(&title_ns));
+        if symbol.is_some() {
+            button.apply_symbol_mode();
         }
         unsafe {
             button.setTarget(Some(&button));
             button.setAction(Some(sel!(haloInvoke:)));
         }
         button
+    }
+
+    /// Switch a tab button cleanly between 2A text-pill mode (wide) and compact SF Symbol mode (narrow).
+    pub(crate) fn set_tab_presentation(&self, show_text: bool, selected: bool, ink_rgb: u32) {
+        let next = Some((show_text, selected, ink_rgb));
+        if self.ivars().tab_state.get() == next {
+            return;
+        }
+        self.ivars().tab_state.set(next);
+        self.setBordered(false);
+        self.setAlignment(NSTextAlignment::Center);
+        if show_text {
+            self.ivars().text_mode.set(true);
+            self.setImage(None);
+            self.setImagePosition(NSCellImagePosition::NoImage);
+            // SAFETY: AppKit font weight constants are process-lifetime immutable values.
+            let weight = unsafe {
+                if selected {
+                    NSFontWeightSemibold
+                } else {
+                    NSFontWeightMedium
+                }
+            };
+            let font = NSFont::systemFontOfSize_weight(12.5, weight);
+            let fg = color(ink_rgb, 1.0);
+            let attrs = NSDictionary::from_slices(
+                // SAFETY: AppKit attribute keys expect NSFont and NSColor values.
+                &[unsafe { objc2_app_kit::NSFontAttributeName }, unsafe {
+                    NSForegroundColorAttributeName
+                }],
+                &[&***font, &***fg],
+            );
+            let title_ns = NSString::from_str(&self.ivars().label);
+            // SAFETY: Cocoa attributed string with validated attribute dictionary.
+            let styled = unsafe {
+                NSAttributedString::initWithString_attributes(
+                    NSAttributedString::alloc(),
+                    &title_ns,
+                    Some(&attrs),
+                )
+            };
+            self.setAttributedTitle(&styled);
+        } else {
+            if self.ivars().text_mode.replace(false) {
+                self.apply_symbol_mode();
+            }
+            self.tint(Some(&color(ink_rgb, 1.0)));
+        }
+    }
+
+    fn apply_symbol_mode(&self) {
+        let Some(symbol) = self.ivars().symbol.as_deref() else {
+            return;
+        };
+        let title_ns = NSString::from_str(&self.ivars().label);
+        self.setBordered(false);
+        let image = if objc2::available!(macos = 11.0) {
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(symbol),
+                Some(&title_ns),
+            )
+        } else {
+            None
+        };
+        if let Some(image) = image {
+            self.setTitle(&NSString::from_str(""));
+            self.setImagePosition(NSCellImagePosition::ImageOnly);
+            // SAFETY: AppKit font weight constants are process-lifetime immutable values.
+            let weight = unsafe { NSFontWeightMedium };
+            let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                if symbol == "xmark" { 11.5 } else { 13.0 },
+                weight,
+            );
+            let configured = image.imageWithSymbolConfiguration(&config);
+            self.setImage(configured.as_deref().or(Some(&image)));
+        } else {
+            let glyph = if symbol == "xmark" {
+                "×".to_owned()
+            } else {
+                self.ivars().label.chars().take(1).collect()
+            };
+            self.setTitle(&NSString::from_str(&glyph));
+        }
     }
 
     pub(crate) fn tint(&self, color: Option<&NSColor>) {
@@ -191,25 +281,6 @@ pub(crate) fn attach(parent: &NSView, view: &NSView) {
     parent.addSubview(view);
 }
 
-pub(crate) fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
-    NSRect::new(
-        NSPoint::new(x, y),
-        NSSize::new(width.max(0.0), height.max(0.0)),
-    )
-}
-
-pub(crate) fn color(rgb: u32, alpha: f64) -> Retained<NSColor> {
-    let channel = |shift: u32| f64::from((rgb >> shift) & 0xff_u32) / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(channel(16), channel(8), channel(0), alpha)
-}
-
-pub(crate) fn round_rect(frame: NSRect, radius: f64, rgb: u32, alpha: f64) {
-    if frame.size.width > 0.0 && frame.size.height > 0.0 {
-        color(rgb, alpha).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(frame, radius, radius).fill();
-    }
-}
-
 pub(crate) fn label(
     parent: &NSView,
     text: &str,
@@ -226,15 +297,4 @@ pub(crate) fn label(
     field.setFrame(frame);
     attach(parent, &field);
     field
-}
-
-pub(crate) fn clear(bounds: NSRect) {
-    // Clear the backing store as the silhouette changes during in-place window resizing.
-    if let Some(context) = NSGraphicsContext::currentContext() {
-        context.saveGraphicsState();
-        context.setCompositingOperation(objc2_app_kit::NSCompositingOperation::Copy);
-        NSColor::clearColor().setFill();
-        NSBezierPath::fillRect(bounds);
-        context.restoreGraphicsState();
-    }
 }

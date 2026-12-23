@@ -689,6 +689,10 @@ impl Product {
         let settings = self.settings.borrow();
         if let Some(settings) = settings.as_ref() {
             if let Some(shell) = self.shell.upgrade() {
+                shell.set_finish(match settings.shell_finish {
+                    halo_setup::ShellFinish::DynamicGlass => halo_ui::ShellFinish::DynamicGlass,
+                    halo_setup::ShellFinish::OledBlack => halo_ui::ShellFinish::OledBlack,
+                });
                 shell.set_display(settings.display.as_ref().map(|preference| {
                     halo_platform::DisplayPreference {
                         id: preference.macos_id().unwrap_or(u32::MAX),

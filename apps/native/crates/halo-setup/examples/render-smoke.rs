@@ -5,7 +5,8 @@ fn main() {
     use halo_setup::{
         AssertionStatus, AwakeMode, BatteryPreference, BatteryStatus, ClosedLidStatus,
         DisplayOption, DisplayPreference, DisplayStatus, Permission, PermissionStatus,
-        PetPreviewStatus, PreferenceEdit, SetupAction, SetupSection, SetupStatus, SetupView, Store,
+        PetPreviewStatus, PreferenceEdit, SetupAction, SetupSection, SetupStatus, SetupView,
+        ShellFinish, Store,
     };
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -27,7 +28,7 @@ fn main() {
         impl FixtureBoard {
             #[unsafe(method(drawRect:))]
             fn paint(&self, _dirty: NSRect) {
-                NSColor::colorWithSRGBRed_green_blue_alpha(240.0/255.0, 212.0/255.0, 154.0/255.0, 1.0).setFill();
+                NSColor::blackColor().setFill();
                 NSBezierPath::bezierPathWithRect(self.bounds()).fill();
             }
         }
@@ -143,18 +144,19 @@ fn main() {
         bitmap
     }
 
-    fn selected_ink(bitmap: &NSBitmapImageRep, board: &NSView, button: &NSControl) -> f64 {
+    fn selected_ink(bitmap: &NSBitmapImageRep, board: &NSView, button: &NSControl) -> (f64, f64) {
         let size = board.bounds().size;
         let point = button.convertPoint_toView(
-            NSPoint::new(14.0, button.bounds().size.height / 2.0),
+            NSPoint::new(
+                button.bounds().size.width - 14.0,
+                button.bounds().size.height / 2.0,
+            ),
             Some(board),
         );
         let x = point.x * bitmap.pixelsWide() as f64 / size.width;
         let y = (size.height - point.y) * bitmap.pixelsHigh() as f64 / size.height;
-        bitmap
-            .colorAtX_y(x as isize, y as isize)
-            .unwrap()
-            .redComponent()
+        let color = bitmap.colorAtX_y(x as isize, y as isize).unwrap();
+        (color.redComponent(), color.blueComponent())
     }
 
     fn cue_pixels(bitmap: &NSBitmapImageRep, center: f64) -> usize {
@@ -162,7 +164,7 @@ fn main() {
         let bottom = bitmap.pixelsHigh();
         (bottom - 24..bottom - 10)
             .flat_map(|y| (x - 12..x + 12).map(move |x| (x, y)))
-            .filter(|&(x, y)| bitmap.colorAtX_y(x, y).unwrap().redComponent() < 0.54)
+            .filter(|&(x, y)| bitmap.colorAtX_y(x, y).unwrap().redComponent() > 0.35)
             .count()
     }
 
@@ -195,7 +197,7 @@ fn main() {
     unsafe {
         window.setReleasedWhenClosed(false);
     }
-    // SAFETY: NSView's designated initializer. The fixture supplies the same parchment as ShellView.
+    // SAFETY: NSView's designated initializer. The fixture supplies the same obsidian shell backdrop as ShellView.
     let board: Retained<FixtureBoard> =
         unsafe { msg_send![FixtureBoard::alloc(mtm), initWithFrame: bounds(320.0, 390.0)] };
     window.setContentView(Some(&board));
@@ -271,6 +273,10 @@ fn main() {
     let saved = view.settings().unwrap();
     assert_eq!(saved.display_awake, AwakeMode::On);
     assert_eq!(saved.system_awake, AwakeMode::Agent);
+    assert_eq!(saved.shell_finish, ShellFinish::DynamicGlass);
+    click(&view, "setup-finish-oled-black");
+    let saved = view.settings().unwrap();
+    assert_eq!(saved.shell_finish, ShellFinish::OledBlack);
     assert!(matches!(
         actions.borrow().last(),
         Some(SetupAction::PreferenceSaved { .. })
@@ -295,9 +301,23 @@ fn main() {
             .selectedSegment(),
         0
     );
+    assert_eq!(
+        control(&view, "setup-finish-oled-black")
+            .downcast_ref::<NSButton>()
+            .unwrap()
+            .state(),
+        NSControlStateValueOn
+    );
+    assert_eq!(
+        control(&view, "setup-finish-dynamic-glass")
+            .downcast_ref::<NSButton>()
+            .unwrap()
+            .state(),
+        NSControlStateValueOff
+    );
     assert_eq!(view.settings().unwrap(), saved);
     println!(
-        "Real AppKit target/action → Off to On → detached and dropped NSView → new Store and NSView → display On, system Agent, revision {}",
+        "Real AppKit target/action → Off to On → detached and dropped NSView → new Store and NSView → display On, system Agent, finish OledBlack, revision {}",
         saved.revision
     );
     let display = capture(&board, "setup-wide-display", output.as_deref());
@@ -308,11 +328,11 @@ fn main() {
         let button = control(&view, id);
         assert_eq!(button.downcast_ref::<NSButton>().unwrap().state(), state);
         assert!(button.accessibilityLabel().is_some());
-        let ink = selected_ink(&display, &board, &button);
+        let (red, blue) = selected_ink(&display, &board, &button);
         assert!(if state == NSControlStateValueOn {
-            ink < 0.20
+            blue > 0.60 && blue > red + 0.40
         } else {
-            ink > 0.60
+            red < 0.25 && blue < 0.25
         });
     }
     let arm = control(&view, "setup-battery-armed");

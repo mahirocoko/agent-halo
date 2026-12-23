@@ -277,12 +277,13 @@ impl Pressure {
     }
 
     pub(crate) fn color(self) -> u32 {
+        use halo_design::tokens;
         match self {
-            Self::Unavailable => 0xc6ced4,
-            Self::Normal => 0xa8dfb8,
-            Self::Elevated => 0xf0d49a,
-            Self::High => 0xffba83,
-            Self::Critical => 0xffa6ad,
+            Self::Unavailable => tokens::STATUS_NEUTRAL,
+            Self::Normal => tokens::STATUS_HEALTHY,
+            Self::Elevated => tokens::STATUS_WARNING,
+            Self::High => tokens::ACCENT_CLAUDE,
+            Self::Critical => tokens::STATUS_DANGER,
         }
     }
 }

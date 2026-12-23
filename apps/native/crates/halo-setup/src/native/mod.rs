@@ -10,14 +10,14 @@ use halo_store::Error;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua,
+    NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
     NSAutoresizingMaskOptions, NSButton, NSClipView, NSControlStateValueOff, NSControlStateValueOn,
     NSEvent, NSResponder, NSScrollView, NSScrollerStyle, NSSegmentedControl, NSSplitView,
     NSSplitViewDividerStyle, NSView,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 
-use self::controls::{ButtonStyle, Control, FlippedView, rect};
+use self::controls::{Control, FlippedView, rect};
 use self::page::{Page, THRESHOLD_ID};
 use self::paint::{Mark, ScrollFade};
 use crate::{
@@ -32,7 +32,11 @@ const SECTIONS: [SetupSection; 3] = [
 ];
 const TITLES: [&str; 3] = ["Permissions", "Pet", "Display"];
 const NAV_IDS: [&str; 3] = ["setup-permissions", "setup-pet", "setup-display"];
+const NAV_SYMBOLS: [&str; 3] = ["lock.shield.fill", "pawprint.fill", "display"];
 const WIDE: f64 = 640.0;
+const SIDEBAR_PADDING: f64 = 10.0;
+const SIDEBAR_ITEM_HEIGHT: f64 = 32.0;
+const SIDEBAR_ITEM_GAP: f64 = 4.0;
 
 define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
@@ -172,12 +176,12 @@ impl SetupView {
                 });
             let nav_wide = std::array::from_fn(|index| {
                 let weak = weak.clone();
-                Control::styled_button(
+                Control::section_button(
                     mtm,
                     NAV_IDS[index],
                     TITLES[index],
                     TITLES[index],
-                    ButtonStyle::Section,
+                    NAV_SYMBOLS[index],
                     move || {
                         if let Some(inner) = weak.upgrade() {
                             inner.select_section(SECTIONS[index]);
@@ -198,9 +202,11 @@ impl SetupView {
             scroll.setAccessibilityLabel(Some(&NSString::from_str("Setup settings")));
 
             root.setAccessibilityIdentifier(Some(&NSString::from_str("agent-halo-setup")));
-            // SAFETY: Aqua is a process-lifetime AppKit constant. The shell's Setup board is parchment.
+            // SAFETY: DarkAqua is a process-lifetime AppKit constant matching the Obsidian shell.
             unsafe {
-                root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameAqua).as_deref());
+                root.setAppearance(
+                    NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref(),
+                );
             }
             root.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable
@@ -423,23 +429,21 @@ impl Inner {
         self.nav_compact
             .view
             .setFrame(rect(12.0, 6.0, nav.width - 24.0, 27.0));
+        let sidebar = rect(5.0, 4.0, nav.width - 10.0, nav.height - 8.0);
         self.navigation.set_marks(if wide {
-            vec![Mark::Sidebar(rect(
-                5.0,
-                4.0,
-                nav.width - 10.0,
-                nav.height - 8.0,
-            ))]
+            vec![Mark::Sidebar(sidebar)]
         } else {
             Vec::new()
         });
         for (index, control) in self.nav_wide.iter().enumerate() {
             control.view.setHidden(!wide);
             control.view.setFrame(rect(
-                14.0,
-                13.0 + 34.0 * index as f64,
-                nav.width - 28.0,
-                28.0,
+                sidebar.origin.x + SIDEBAR_PADDING,
+                sidebar.origin.y
+                    + SIDEBAR_PADDING
+                    + (SIDEBAR_ITEM_HEIGHT + SIDEBAR_ITEM_GAP) * index as f64,
+                sidebar.size.width - 2.0 * SIDEBAR_PADDING,
+                SIDEBAR_ITEM_HEIGHT,
             ));
         }
         let detail = self.detail.bounds().size;
