@@ -7,8 +7,8 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityProgressIndicatorRole, NSButton, NSControl,
-    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold, NSLineBreakMode,
-    NSTextField, NSTextFieldDelegate, NSView,
+    NSControlTextEditingDelegate, NSEvent, NSFont, NSFontWeightSemibold, NSImageView,
+    NSLineBreakMode, NSTextField, NSTextFieldDelegate, NSView,
 };
 use objc2_foundation::{NSNotification, NSNumber, NSString};
 
@@ -16,8 +16,8 @@ use crate::FocusIntent;
 use crate::chrome::{ErrorNotice, StatusBadge};
 use crate::native::{
     Callback, Canvas, Card, DANGER, INK, LAVENDER, MUTED, aligned_label, button, caption, clock,
-    color, destructive, fit_clock, heading, label, note, place_note, primary, rect, separator,
-    value,
+    color, destructive, fit_clock, heading, heading_icon, label, note, place_note, primary, rect,
+    separator, value,
 };
 
 pub(crate) type SettingsRelayout = Rc<dyn Fn(Option<&NSView>)>;
@@ -337,6 +337,7 @@ impl Settings {
 
 pub(crate) struct PomodoroCard {
     pub(crate) card: Card,
+    icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
     phase: Retained<NSTextField>,
     status: StatusBadge,
@@ -373,6 +374,7 @@ impl PomodoroCard {
         Rc::new_cyclic(|owner: &std::rc::Weak<Self>| {
             let card = Card::new(mtm, "Pomodoro", LAVENDER);
             let parent = &card.body;
+            let icon = heading_icon(parent, "timer");
             let title = heading(parent, "Pomodoro");
             let phase = label(parent, "", 12.0, true, INK);
             let status = StatusBadge::new(parent, "focus-pomodoro-status");
@@ -454,6 +456,7 @@ impl PomodoroCard {
             }
             Self {
                 card,
+                icon,
                 title,
                 phase,
                 status,
@@ -623,7 +626,9 @@ impl PomodoroCard {
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
-        self.title.setFrame(rect(0.0, 7.0, width, 20.0));
+        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
+        self.title
+            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
         let badge_x = self.status.place(width, 27.0, (width * 0.67).min(125.0));
         self.phase.setFrame(rect(0.0, 29.0, badge_x - 4.0, 17.0));
         self.countdown.setFrame(rect(0.0, 45.0, width, 43.0));

@@ -9,7 +9,7 @@ use crate::controller::{Control, Inner, ListenerKey, State};
 use crate::model::{AgentHost, Panel, Pressure, bytes, cpu, pressure, widths};
 use crate::native::{
     Canvas, Column, DividerRange, GAP, HEADER_CARD_TOP, button, card, divider, paint, rect,
-    scroller, stack_card, text,
+    scroller, stack_card, symbol_icon, text,
 };
 
 const SLATE: u32 = 0x9eafb9;
@@ -184,8 +184,30 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
         Panel::Runtime,
         pending,
     );
+    symbol_icon(
+        &overview.view,
+        rect(0.0, 2.0, 16.0, 16.0),
+        "cpu",
+        13.0,
+        overview.ink,
+        0.85,
+    );
+    text(
+        &overview.view,
+        rect(
+            21.0,
+            2.0,
+            (overview.width - if pending { 112.0 } else { 54.0 }).max(20.0),
+            18.0,
+        ),
+        "Overview",
+        12.0,
+        true,
+        overview.ink,
+    );
+    overview.gap(22.0);
     overview.title(&rows.len().to_string(), 30.0);
-    overview.note("visible processes");
+    overview.note("official agent hosts");
     overview.gap(8.0);
     summary(&mut overview, "Critical", critical, 0xffa6ad);
     summary(&mut overview, "Elevated or high", warning, 0xf0d49a);
@@ -207,8 +229,10 @@ pub(crate) fn render_runtime(inner: &Rc<Inner>, root: &NSView, state: &State) {
             detail.title("No live agent processes", 13.0);
             detail.note(&format!("{ended} ended runtime records hidden"));
         } else {
-            detail.title("No PID-aware events yet", 13.0);
-            detail.note("Install the current mod or hooks, then reload active sessions.");
+            detail.title("No running official agent processes", 13.0);
+            detail.note(
+                "Codex, Claude Code, Cursor, and Antigravity processes appear here automatically.",
+            );
         }
     }
 
@@ -405,9 +429,7 @@ fn service_row(
     if let Some(owner) = &service.owner {
         let host = AgentHost::label_for(owner.source_kind.as_deref());
         let label = if owner.related_conversation_count > 1 {
-            format!("Started by {host} · shared host (session unknown)")
-        } else if let Some(pane) = &owner.herdr_pane_id {
-            format!("Started by {host} · {} · {pane}", owner.project)
+            format!("Started by {host} · shared host")
         } else {
             format!("Started by {host} · {}", owner.project)
         };
@@ -560,13 +582,36 @@ pub(crate) fn render_services(inner: &Rc<Inner>, root: &NSView, state: &State) {
         });
     }
     let loading = state.services_loading();
+    let services_busy = loading || state.service_busy();
     refresh(
         inner,
         &overview.view,
         overview.width,
         Panel::Services,
-        loading || state.service_busy(),
+        services_busy,
     );
+    symbol_icon(
+        &overview.view,
+        rect(0.0, 2.0, 16.0, 16.0),
+        "server.rack",
+        13.0,
+        overview.ink,
+        0.85,
+    );
+    text(
+        &overview.view,
+        rect(
+            21.0,
+            2.0,
+            (overview.width - if services_busy { 112.0 } else { 54.0 }).max(20.0),
+            18.0,
+        ),
+        "Overview",
+        12.0,
+        true,
+        overview.ink,
+    );
+    overview.gap(22.0);
     overview.title(&state.services.len().to_string(), 30.0);
     overview.note("local listeners");
     overview.gap(8.0);

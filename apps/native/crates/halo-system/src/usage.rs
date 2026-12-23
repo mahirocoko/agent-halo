@@ -4,8 +4,6 @@
 //! contact its usage endpoint. Request a provider only when its Usage card
 //! should refresh. Authentication and cache publication stay internal.
 
-use crate::cursor_usage_cache;
-
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     error::Error as StdError,
@@ -551,7 +549,7 @@ fn cursor_usage_blocking() -> Result<UsageSnapshot, String> {
         &mut auth,
         |auth| fetch_cursor_json(&client, CURSOR_USAGE_URL, auth),
         |auth| refresh_cursor_token(&client, auth),
-        cursor_usage_cache::publish_after_successful_period_usage,
+        |_| {},
     )?;
     let plan = fetch_cursor_json(&client, CURSOR_PLAN_URL, &auth)
         .ok()

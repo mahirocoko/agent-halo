@@ -21,17 +21,17 @@ use self::controls::{ButtonStyle, Control, FlippedView, rect};
 use self::page::{Page, THRESHOLD_ID};
 use self::paint::{Mark, ScrollFade};
 use crate::{
-    BatteryStatus, ClosedLidStatus, LegacyImport, PreferenceEdit, SettingsChange, SetupAction,
-    SetupSection, SetupSettings, SetupStatus, Store,
+    BatteryStatus, ClosedLidStatus, PreferenceEdit, SetupAction, SetupSection, SetupSettings,
+    SetupStatus, Store,
 };
 
 const SECTIONS: [SetupSection; 3] = [
-    SetupSection::Connection,
+    SetupSection::Permissions,
     SetupSection::Pet,
     SetupSection::Display,
 ];
-const TITLES: [&str; 3] = ["Connection", "Pet", "Display"];
-const NAV_IDS: [&str; 3] = ["setup-connection", "setup-pet", "setup-display"];
+const TITLES: [&str; 3] = ["Permissions", "Pet", "Display"];
+const NAV_IDS: [&str; 3] = ["setup-permissions", "setup-pet", "setup-display"];
 const WIDE: f64 = 640.0;
 
 define_class!(
@@ -107,31 +107,10 @@ define_class!(
 );
 
 enum Confirmation {
-    Import {
-        legacy: LegacyImport,
-        revision: u64,
-        renderer_issues: usize,
-    },
-    Rollback {
-        revision: u64,
-        backup_revision: u64,
-    },
     ClosedLid,
 }
 
 type OnAction = Rc<dyn Fn(SetupAction)>;
-
-#[derive(Default)]
-enum BackupState {
-    #[default]
-    Unchecked,
-    Missing,
-    Available {
-        revision: u64,
-        values: usize,
-    },
-    Failed(String),
-}
 
 /// Main-thread view mounted inside the app's existing Setup route. Keep this
 /// handle alive while mounted and reconstruct it when remounting the route.
@@ -158,8 +137,6 @@ struct Inner {
     store_error: RefCell<Option<String>>,
     status: RefCell<SetupStatus>,
     confirmation: RefCell<Option<Confirmation>>,
-    backup: RefCell<BackupState>,
-    migration_notice: RefCell<Option<String>>,
     battery_draft: RefCell<Option<String>>,
     battery_pending: Cell<bool>,
     battery_notice: RefCell<Option<String>>,
@@ -260,8 +237,6 @@ impl SetupView {
                 store_error: RefCell::default(),
                 status: RefCell::default(),
                 confirmation: RefCell::default(),
-                backup: RefCell::default(),
-                migration_notice: RefCell::default(),
                 battery_draft: RefCell::default(),
                 battery_pending: Cell::default(),
                 battery_notice: RefCell::default(),
@@ -293,7 +268,7 @@ impl SetupView {
         result
     }
 
-    /// Supply real results from the shell, bridge, power, Pet and permission owners.
+    /// Supply real results from the shell, power, Pet and permission owners.
     pub fn set_status(&self, status: SetupStatus) {
         let previous = self.0.status.replace(status);
         let current = self.0.status.borrow();
@@ -313,28 +288,6 @@ impl SetupView {
         self.0.reconcile_battery(&status);
         self.0.status.borrow_mut().battery = status;
         self.0.render(false);
-    }
-
-    /// Stage explicitly selected, decoded bytes. Call after `ChooseLegacyImport`.
-    /// The view presents counts and applies only after its separate confirmation.
-    pub fn stage_legacy_import(
-        &self,
-        legacy: LegacyImport,
-        renderer_issues: usize,
-    ) -> Result<(), Error> {
-        let settings = self.0.read_settings();
-        self.0.confirmation.take();
-        self.0.migration_notice.take();
-        if let Ok(settings) = &settings {
-            self.0.confirmation.replace(Some(Confirmation::Import {
-                legacy,
-                revision: settings.revision,
-                renderer_issues,
-            }));
-            self.0.section.set(SetupSection::Connection);
-        }
-        self.0.render(true);
-        settings.map(|_| ())
     }
 
     /// Visible focusable controls in visual order, for shells with custom key routing.
@@ -614,88 +567,22 @@ impl Inner {
         self.rendering.set(false);
     }
 
-    fn inspect_backup(&self) {
-        self.read_backup();
-        self.render(false);
-    }
-
-    fn read_backup(&self) {
-        let state = match self.store.migration_backup() {
-            Ok(Some(backup)) => BackupState::Available {
-                revision: backup.revision,
-                values: backup.values.len(),
-            },
-            Ok(None) => BackupState::Missing,
-            Err(error) => BackupState::Failed(error.to_string()),
-        };
-        self.backup.replace(state);
-    }
-
-    fn request_rollback(&self) {
-        if let (Some(settings), BackupState::Available { revision, .. }) =
-            (self.settings.borrow().as_ref(), &*self.backup.borrow())
-        {
-            self.confirmation.replace(Some(Confirmation::Rollback {
-                revision: settings.revision,
-                backup_revision: *revision,
-            }));
-        }
-        self.migration_notice.take();
-        self.render(true);
-    }
-
     fn cancel_confirmation(&self) {
         self.confirmation.take();
         self.render(false);
     }
 
     fn confirm(&self) {
-        let Some(pending) = self.confirmation.take() else {
+        let Some(Confirmation::ClosedLid) = self.confirmation.take() else {
             return;
         };
-        if matches!(pending, Confirmation::ClosedLid) {
-            let available = matches!(
-                self.status.borrow().closed_lid,
-                ClosedLidStatus::Off | ClosedLidStatus::StartFailed(_)
-            );
-            self.render(false);
-            if available {
-                (self.on_action)(SetupAction::StartClosedLid);
-            }
-            return;
-        }
-        let result =
-            match pending {
-                Confirmation::Import {
-                    legacy,
-                    revision,
-                    renderer_issues,
-                } => self.store.import_legacy(revision, &legacy).map(|report| {
-                    self.migration_notice.replace(Some(format!(
-                    "Imported {} · Already present {} · Kept {} native choices · {} source issues",
-                    report.imported.len(), report.unchanged.len(), report.conflicts.len(),
-                    report.native_file_issues.len().saturating_add(renderer_issues),
-                )));
-                    SettingsChange::Import(report)
-                }),
-                Confirmation::Rollback { revision, .. } => {
-                    self.store.restore_migration_backup(revision).map(|_| {
-                        self.migration_notice
-                            .replace(Some("Restored the pre-import settings.".into()));
-                        SettingsChange::Rollback
-                    })
-                }
-                Confirmation::ClosedLid => unreachable!(),
-            };
-        let settings = self.read_settings();
-        self.read_backup();
-        if let Err(error) = &result {
-            self.migration_notice
-                .replace(Some(format!("Could not confirm migration. {error}")));
-        }
+        let available = matches!(
+            self.status.borrow().closed_lid,
+            ClosedLidStatus::Off | ClosedLidStatus::StartFailed(_)
+        );
         self.render(false);
-        if let (Ok(change), Ok(settings)) = (result, settings) {
-            (self.on_action)(SetupAction::SettingsReplaced { change, settings });
+        if available {
+            (self.on_action)(SetupAction::StartClosedLid);
         }
     }
 }

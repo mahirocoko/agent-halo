@@ -705,12 +705,10 @@ mod macos {
                 .source_kind
                 .as_deref()
                 .filter(|kind| {
-                    matches!(
-                        *kind,
-                        "lettaHost" | "agyHost" | "cursorHost" | "codexHost" | "piHost"
-                    ) && matches
-                        .iter()
-                        .all(|other| other.source_kind.as_deref() == Some(*kind))
+                    matches!(*kind, "agyHost" | "cursorHost" | "codexHost" | "claudeHost")
+                        && matches
+                            .iter()
+                            .all(|other| other.source_kind.as_deref() == Some(*kind))
                 })
                 .map(str::to_string);
             if related_conversation_count > 1 {
@@ -2057,7 +2055,7 @@ mod macos {
                 },
             ];
             let targets = vec![LocalServiceOwnerTarget {
-                source_kind: Some("piHost".to_string()),
+                source_kind: Some("claudeHost".to_string()),
                 related_conversation_count: None,
                 conversation_id: "local-conv-haabiz".to_string(),
                 process_id: 81_354,
@@ -2066,7 +2064,7 @@ mod macos {
                 herdr_pane_id: Some("wH:p1".to_string()),
             }];
             let owner = match_service_owner(&ancestry, &targets).expect("exact ancestor owner");
-            assert_eq!(owner.source_kind.as_deref(), Some("piHost"));
+            assert_eq!(owner.source_kind.as_deref(), Some("claudeHost"));
             assert_eq!(owner.conversation_id.as_deref(), Some("local-conv-haabiz"));
             assert_eq!(owner.project, "admin-template");
             assert_eq!(owner.herdr_pane_id.as_deref(), Some("wH:p1"));
@@ -2075,8 +2073,9 @@ mod macos {
                 related_conversation_count: Some(2),
                 ..targets[0].clone()
             }];
-            let shared = match_service_owner(&ancestry, &shared_targets).expect("shared Pi host");
-            assert_eq!(shared.source_kind.as_deref(), Some("piHost"));
+            let shared =
+                match_service_owner(&ancestry, &shared_targets).expect("shared Claude host");
+            assert_eq!(shared.source_kind.as_deref(), Some("claudeHost"));
             assert_eq!(shared.related_conversation_count, 2);
             assert_eq!(shared.conversation_id, None);
             assert_eq!(shared.herdr_pane_id, None);

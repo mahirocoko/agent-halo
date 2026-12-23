@@ -19,7 +19,6 @@ require() {
 }
 
 manifest() {
-  # Keep this list aligned with external include_bytes!, fixtures, and parity tests.
   node --input-type=module - <<'NODE'
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -28,18 +27,8 @@ import { resolve } from 'node:path';
 
 const inputs = [
   'apps/native',
-  'README.md',
-  'docs/development-commands.md',
-  'apps/desktop/public/mascots/agent-halo-roster',
-  'apps/desktop/src/native-settings-export.ts',
-  'apps/desktop/src-tauri/src/legacy_settings_export.rs',
-  'adapters/bridge/agent-halo-bridge.mjs',
-  'hooks/agent-halo-hook.mjs',
-  'mods/agent-halo.js',
+  'scripts/install-desktop.mjs',
   'package.json',
-  'packages/protocol',
-  'scripts/native-baseline',
-  'tests/native-baseline',
   'rust-toolchain', 'rust-toolchain.toml', '.cargo/config', '.cargo/config.toml',
   'rustfmt.toml', '.rustfmt.toml',
 ];
@@ -57,7 +46,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const rows = [];
 for (const path of paths) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) continue; // Removed tracked inputs disappear from the working-tree manifest.
+  if (!stat) continue;
   if (!stat.isFile() || realpathSync(path) !== resolve(path)) {
     throw new Error(`Expected a regular source file without symlinks: ${JSON.stringify(path)}`);
   }
@@ -85,14 +74,12 @@ roots() {
 }
 
 start_fixture() {
-  # Short paths leave room for fixtures that use macOS Unix-domain sockets.
   fixture="$(mktemp -d /tmp/halo-verify.XXXXXXXX)"
   trap 'rm -rf -- "$fixture"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   mkdir -p "$fixture/home" "$fixture/tmp"
   target="$fixture/target"
-  # Retain Rust tooling and its dependency cache. Do not inherit app/provider settings.
   isolated_env=(/usr/bin/env -i "PATH=$PATH" "HOME=$fixture/home" "TMPDIR=$fixture/tmp"
     "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}")
   if [[ -n "${RUSTUP_TOOLCHAIN:-}" ]]; then
@@ -106,7 +93,6 @@ start_fixture() {
     aarch64-apple-darwin|x86_64-apple-darwin) ;;
     *) fail "Expected a macOS Rust host, got: $host" ;;
   esac
-  bridge="$target/$host/debug/halo-bridge"
 }
 
 cargo_at() {
@@ -114,7 +100,7 @@ cargo_at() {
   shift 2
   (
     cd -- "$(dirname -- "$manifest_path")"
-    "${isolated_env[@]}" "CARGO_TARGET_DIR=$target" "CARGO_BUILD_JOBS=1" "HALO_BRIDGE_TEST_BINARY=$bridge" \
+    "${isolated_env[@]}" "CARGO_TARGET_DIR=$target" "CARGO_BUILD_JOBS=1" \
       cargo "$command" --locked --target "$host" "$@"
   )
 }
@@ -125,20 +111,7 @@ verify_root() {
   [[ -f "${manifest_path%/*}/Cargo.lock" ]] || fail "Missing lockfile for $manifest_path"
   "${isolated_env[@]}" cargo fmt --manifest-path "$manifest_path" --all --check
   cargo_at check "$manifest_path" --workspace --all-targets
-  case "$manifest_path" in
-    "$native/crates/halo-sessions-ui/Cargo.toml")
-      # Its manifest marks the windowed render-smoke example as test = true.
-      cargo_at test "$manifest_path" --workspace --lib -- --test-threads=1 ;;
-    *)
-      cargo_at test "$manifest_path" --workspace -- --test-threads=1 ;;
-  esac
-  if [[ "$manifest_path" == "$native/crates/halo-sessions-ui/Cargo.toml" ]]; then
-    cargo_at test "$manifest_path" --workspace --doc -- --test-threads=1
-  fi
-}
-
-build_bridge() {
-  cargo_at build "$native/crates/halo-bridge/Cargo.toml" --bin halo-bridge
+  cargo_at test "$manifest_path" --workspace -- --test-threads=1
 }
 
 check() {
@@ -148,13 +121,6 @@ check() {
   while IFS= read -r manifest_path; do
     verify_root "$manifest_path"
   done <<< "$workspace_roots"
-
-  build_bridge
-  cargo_at test "$native/crates/halo-core/Cargo.toml" --test baseline_differential -- --ignored --test-threads=1
-  cargo_at test "$native/crates/halo-runtime/Cargo.toml" --test native_runtime -- --ignored --test-threads=1
-  "${isolated_env[@]}" "HALO_BRIDGE_TEST_BINARY=$bridge" node --test --test-concurrency=1 \
-    "$native/crates/halo-bridge/tests/parity.test.mjs" \
-    "$native/crates/halo-integrations/tests/letta-relay.test.mjs"
 }
 
 [[ $# -le 1 ]] || { usage >&2; exit 2; }
@@ -168,14 +134,12 @@ case "${1:-check}" in
     require rustc
     if [[ "${1:-check}" == check ]]; then
       require git
-      require node
       start_fixture
       check
     else
       start_fixture
-      build_bridge
       cargo_at build "$native/Cargo.toml" --package halo-app --bin halo-app
-      "${isolated_env[@]}" "$target/$host/debug/halo-app" --smoke --bridge "$bridge"
+      "${isolated_env[@]}" "$target/$host/debug/halo-app" --smoke
     fi ;;
   *) usage >&2; exit 2 ;;
 esac

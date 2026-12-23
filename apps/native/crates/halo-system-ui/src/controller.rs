@@ -593,7 +593,7 @@ impl Inner {
                         process_id: group.key.0,
                         expected_start_time_ms: group.key.1,
                         project: group.primary.project.clone(),
-                        herdr_pane_id: group.primary.herdr_pane_id.clone(),
+                        herdr_pane_id: None,
                     })
                     .collect();
                 let backend = self.backend.clone();
@@ -1110,7 +1110,7 @@ struct OwnerFingerprint<'a> {
     process: &'a ProcessKey,
     count: usize,
     host: Option<crate::AgentHost>,
-    exact_session: Option<(&'a str, &'a str, Option<&'a str>)>,
+    exact_session: Option<(&'a str, &'a str)>,
 }
 
 fn owner_fingerprints(groups: &[HostGroup]) -> Vec<OwnerFingerprint<'_>> {
@@ -1123,7 +1123,6 @@ fn owner_fingerprints(groups: &[HostGroup]) -> Vec<OwnerFingerprint<'_>> {
             exact_session: (group.count == 1).then_some((
                 group.primary.conversation_id.as_str(),
                 group.primary.project.as_str(),
-                group.primary.herdr_pane_id.as_deref(),
             )),
         })
         .collect();

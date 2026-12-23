@@ -11,13 +11,13 @@ use objc2_app_kit::{
     NSAppearanceNameDarkAqua, NSBezierPath, NSButton, NSButtonType, NSCell, NSCellImagePosition,
     NSClipView, NSColor, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSEvent,
     NSEventModifierFlags, NSFocusRingType, NSFont, NSFontWeightBold, NSFontWeightRegular, NSImage,
-    NSImageSymbolConfiguration, NSLineBreakMode, NSResponder, NSScrollView, NSScroller,
-    NSScrollerPart, NSScrollerStyle, NSTextAlignment, NSTextField, NSTrackingArea,
-    NSTrackingAreaOptions, NSView,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSResponder,
+    NSScrollView, NSScroller, NSScrollerPart, NSScrollerStyle, NSTextAlignment, NSTextField,
+    NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString,
+    NSAttributedString, NSData, NSDictionary, NSNumber, NSObject, NSObjectProtocol, NSPoint,
+    NSRect, NSSize, NSString,
 };
 
 pub(crate) const INK: u32 = 0xf6f6f4;
@@ -361,6 +361,56 @@ fn stroke_outline(bounds: NSRect, radius: f64, ink: u32, alpha: f64) {
     );
     color(ink, alpha).setStroke();
     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, radius, radius).stroke();
+}
+
+pub(crate) fn template_icon(parent: &NSView, frame: NSRect, bytes: &[u8], rgb: u32, alpha: f64) {
+    let data = NSData::with_bytes(bytes);
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        return;
+    };
+    image.setTemplate(true);
+    image.setSize(frame.size);
+    let view = NSImageView::initWithFrame(NSImageView::alloc(parent.mtm()), frame);
+    view.setImage(Some(&image));
+    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    if objc2::available!(macos = 10.14) {
+        view.setContentTintColor(Some(&color(rgb, alpha)));
+    }
+    view.setAccessibilityElement(false);
+    parent.addSubview(&view);
+}
+
+pub(crate) fn symbol_icon(
+    parent: &NSView,
+    frame: NSRect,
+    symbol: &str,
+    point_size: f64,
+    rgb: u32,
+    alpha: f64,
+) {
+    if !objc2::available!(macos = 11.0) {
+        return;
+    }
+    let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        None,
+    ) else {
+        return;
+    };
+    image.setTemplate(true);
+    let view = NSImageView::initWithFrame(NSImageView::alloc(parent.mtm()), frame);
+    view.setImage(Some(&image));
+    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    // SAFETY: AppKit exports an immutable process-lifetime font weight.
+    let weight = unsafe { NSFontWeightBold };
+    view.setSymbolConfiguration(Some(
+        &NSImageSymbolConfiguration::configurationWithPointSize_weight(point_size, weight),
+    ));
+    if objc2::available!(macos = 10.14) {
+        view.setContentTintColor(Some(&color(rgb, alpha)));
+    }
+    view.setAccessibilityElement(false);
+    parent.addSubview(&view);
 }
 
 pub(crate) fn text(

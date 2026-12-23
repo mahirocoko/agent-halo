@@ -10,8 +10,9 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityGroupRole, NSAccessibilityHeadingRole, NSBezelStyle,
     NSBezierPath, NSButton, NSButtonCell, NSColor, NSControl, NSEvent, NSFont, NSFontWeightMedium,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode,
-    NSResponder, NSScrollView, NSScrollerStyle, NSTextAlignment, NSTextField, NSView,
+    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSImage,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSResponder,
+    NSScrollView, NSScrollerStyle, NSTextAlignment, NSTextField, NSView,
 };
 use objc2_foundation::{
     NSAttributedString, NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSize, NSString,
@@ -87,6 +88,31 @@ impl Canvas {
             self.setNeedsDisplay(true);
         }
     }
+}
+
+pub(crate) fn heading_icon(parent: &NSView, symbol: &str) -> Retained<NSImageView> {
+    let view = NSImageView::initWithFrame(NSImageView::alloc(parent.mtm()), NSRect::ZERO);
+    if objc2::available!(macos = 11.0)
+        && let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            &NSString::from_str(symbol),
+            None,
+        )
+    {
+        image.setTemplate(true);
+        view.setImage(Some(&image));
+        // SAFETY: AppKit's font weights are process-lifetime constants.
+        let weight = unsafe { NSFontWeightSemibold };
+        view.setSymbolConfiguration(Some(
+            &NSImageSymbolConfiguration::configurationWithPointSize_weight(12.5, weight),
+        ));
+    }
+    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    if objc2::available!(macos = 10.14) {
+        view.setContentTintColor(Some(&color(INK, 0.85)));
+    }
+    view.setAccessibilityElement(false);
+    parent.addSubview(&view);
+    view
 }
 
 pub(crate) fn separator(parent: &NSView) -> Retained<Canvas> {

@@ -110,7 +110,7 @@ mod smoke {
                 owners.is_empty()
                     || owners
                         .iter()
-                        .any(|target| target.source_kind.as_deref() == Some("piHost")
+                        .any(|target| target.source_kind.as_deref() == Some("codexHost")
                             && target.related_conversation_count == Some(2))
             );
             let web = (!self.killed.load(Ordering::SeqCst)).then(|| {
@@ -124,7 +124,7 @@ mod smoke {
             });
             let mut agent = service(90102, FIXTURE_PORT + 1, "worker");
             agent.owner = Some(LocalServiceOwner {
-                source_kind: Some("piHost".into()),
+                source_kind: Some("codexHost".into()),
                 related_conversation_count: 2,
                 conversation_id: None,
                 project: "Synthetic tests".into(),
@@ -353,8 +353,7 @@ mod smoke {
                 _ => "Fixture shared host",
             }
             .into(),
-            host: AgentHost::Pi,
-            herdr_pane_id: None,
+            host: AgentHost::Codex,
             last_activity_ms,
             quiet: false,
         }
@@ -640,7 +639,7 @@ mod smoke {
             label(runtime, "170%") && label(runtime, "1 ended hidden")
         });
         assert!(label(runtime, "Shared by 2 conversations"));
-        assert!(label(runtime, "Pi Main"));
+        assert!(label(runtime, "Codex"));
         assert!(!label(runtime, "shared-new"));
         assert!(button(runtime, "Stop process…").is_none());
         capture(runtime, &output, "runtime");

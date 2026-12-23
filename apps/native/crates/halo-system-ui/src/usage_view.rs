@@ -16,12 +16,19 @@ use crate::model::{
     UsageSettings, widths,
 };
 use crate::native::{
-    Canvas, Column, DividerRange, GAP, INK, MUTED, button, card, divider, paint, rect, text,
+    Canvas, Column, DividerRange, GAP, INK, MUTED, button, card, divider, paint, rect,
+    template_icon, text,
 };
 
 const TONES: [u32; 4] = [0x7fba8f, 0xb59ae0, 0xd6a37a, 0xf0d49a];
 const ACCENTS: [u32; 4] = [0x1a604d, 0x57418e, 0x914528, 0x694c20];
 const NAMES: [&str; 4] = ["Codex", "Antigravity", "Claude Code", "Cursor"];
+const PROVIDER_ICONS: [&[u8]; 4] = [
+    include_bytes!("../../../resources/provider-icons/codex.png"),
+    include_bytes!("../../../resources/provider-icons/antigravity.png"),
+    include_bytes!("../../../resources/provider-icons/claude.png"),
+    include_bytes!("../../../resources/provider-icons/cursor.png"),
+];
 const SCROLL_KEYS: [&str; 4] = ["codex", "agy", "claude", "cursor"];
 const LINKS: [&[(&str, &str)]; 4] = [
     &[
@@ -258,7 +265,22 @@ fn provider_card(
 ) -> Column {
     let mut content = Column::new(mtm, (width - 18.0).max(1.0), true);
     let card = &state.usage[slot];
-    content.title(NAMES[slot], 13.0);
+    template_icon(
+        &content.view,
+        rect(0.0, content.y + 1.5, 15.0, 15.0),
+        PROVIDER_ICONS[slot],
+        ACCENTS[slot],
+        0.95,
+    );
+    text(
+        &content.view,
+        rect(20.0, content.y, (content.width - 20.0).max(1.0), 19.0),
+        NAMES[slot],
+        13.0,
+        true,
+        content.ink,
+    );
+    content.gap(21.0);
     let links = LINKS[slot];
     let max_link_width = (content.width - 5.0) / links.len().max(1) as f64;
     let mut x = 0.0;
@@ -598,9 +620,16 @@ fn settings(inner: &Rc<Inner>, root: &NSView, state: &State, top: f64) {
         .count();
     for (index, name) in NAMES.into_iter().enumerate() {
         let checked = state.preferences.usage_visible[index];
+        template_icon(
+            &content.view,
+            rect(0.0, content.y + 4.5, 13.0, 13.0),
+            PROVIDER_ICONS[index],
+            ACCENTS[index],
+            if checked { 0.92 } else { 0.45 },
+        );
         let choice = button(
             &content.view,
-            rect(0.0, content.y, content.width, 22.0),
+            rect(20.0, content.y, (content.width - 20.0).max(60.0), 22.0),
             name,
             count > 1 || !checked,
             inner.action(

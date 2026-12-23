@@ -7,8 +7,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSBezierPath, NSButton, NSCellImagePosition, NSColor, NSControl, NSEvent,
-    NSFont, NSFontWeight, NSGraphicsContext, NSImage, NSResponder, NSTextAlignment, NSTextField,
-    NSTrackingArea, NSTrackingAreaOptions, NSView,
+    NSFont, NSFontWeight, NSFontWeightMedium, NSGraphicsContext, NSImage,
+    NSImageSymbolConfiguration, NSResponder, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSView,
 };
 use objc2_foundation::{NSObject, NSPoint, NSRect, NSSize, NSString};
 
@@ -150,7 +151,14 @@ impl ActionButton {
             if let Some(image) = image {
                 button.setTitle(&NSString::from_str(""));
                 button.setImagePosition(NSCellImagePosition::ImageOnly);
-                button.setImage(Some(&image));
+                // SAFETY: AppKit font weight constants are process-lifetime immutable values.
+                let weight = unsafe { NSFontWeightMedium };
+                let config = NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                    if symbol == "xmark" { 11.5 } else { 13.0 },
+                    weight,
+                );
+                let configured = image.imageWithSymbolConfiguration(&config);
+                button.setImage(configured.as_deref().or(Some(&image)));
             } else {
                 let glyph = if symbol == "xmark" {
                     "×".to_owned()

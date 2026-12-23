@@ -15,8 +15,8 @@ use crate::FocusIntent;
 use crate::chrome::StatusBadge;
 use crate::native::{
     Callback, Canvas, Card, INK, MINT, MUTED, accessibility_group, aligned_label, button, caption,
-    clock, destructive, fit_clock, heading, label, note, place_note, primary, rect, separator,
-    value,
+    clock, destructive, fit_clock, heading, heading_icon, label, note, place_note, primary, rect,
+    separator, value,
 };
 
 fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
@@ -65,6 +65,7 @@ struct HistoryGroup {
 
 pub(crate) struct StopwatchCard {
     pub(crate) card: Card,
+    icon: Retained<objc2_app_kit::NSImageView>,
     title: Retained<NSTextField>,
     status: StatusBadge,
     elapsed: Retained<NSTextField>,
@@ -89,6 +90,7 @@ impl StopwatchCard {
         Rc::new_cyclic(|owner: &std::rc::Weak<Self>| {
             let card = Card::new(mtm, "Stopwatch", MINT);
             let parent = &card.body;
+            let icon = heading_icon(parent, "stopwatch");
             let title = heading(parent, "Stopwatch");
             let status = StatusBadge::new(parent, "focus-stopwatch-status");
             let elapsed = clock(parent, "focus-stopwatch-elapsed");
@@ -144,6 +146,7 @@ impl StopwatchCard {
             }
             Self {
                 card,
+                icon,
                 title,
                 status,
                 elapsed,
@@ -268,10 +271,13 @@ impl StopwatchCard {
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
-        self.title.setFrame(rect(0.0, 7.0, width, 20.0));
+        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
+        self.title
+            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
         if width >= 145.0 {
             let badge_x = self.status.place(width, 7.0, 59.0);
-            self.title.setFrame(rect(0.0, 7.0, badge_x - 4.0, 20.0));
+            self.title
+                .setFrame(rect(19.0, 7.0, (badge_x - 23.0).max(0.0), 20.0));
         } else {
             self.status.place(width, 27.0, width);
         }

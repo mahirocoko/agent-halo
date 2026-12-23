@@ -15,8 +15,8 @@ use crate::divider::{
     ColumnWidths, DEFAULT_RATIOS, DIVIDER_WIDTH, Divider, DividerEvent, normalize,
 };
 use crate::native::{
-    CARD_INSET, Callback, Canvas, Card, INK, MUTED, SAND, button, caption, heading, label, note,
-    place_note, primary, rect, scroll, scroll_to, scroll_y, value,
+    CARD_INSET, Callback, Canvas, Card, INK, MUTED, SAND, button, caption, heading, heading_icon,
+    label, note, place_note, primary, rect, scroll, scroll_to, scroll_y, value,
 };
 use crate::pomodoro::PomodoroCard;
 use crate::stopwatch::StopwatchCard;
@@ -53,6 +53,7 @@ impl ExerciseRow {
 
 struct MoveCard {
     card: Card,
+    icon: Retained<objc2_app_kit::NSImageView>,
     title: Retained<NSTextField>,
     rows: [ExerciseRow; 2],
     show_pet: Retained<NSButton>,
@@ -63,6 +64,7 @@ impl MoveCard {
     fn new(mtm: MainThreadMarker, action: Callback) -> Self {
         let card = Card::new(mtm, "Move", SAND);
         let parent = &card.body;
+        let icon = heading_icon(parent, "figure.walk");
         let title = heading(parent, "Move");
         let rows = [
             (
@@ -106,6 +108,7 @@ impl MoveCard {
         feedback.setHidden(true);
         Self {
             card,
+            icon,
             title,
             rows,
             show_pet,
@@ -145,7 +148,9 @@ impl MoveCard {
     }
 
     fn layout(&self, width: f64) -> f64 {
-        self.title.setFrame(rect(0.0, 7.0, width, 20.0));
+        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
+        self.title
+            .setFrame(rect(19.0, 7.0, (width - 19.0).max(0.0), 20.0));
         let y = self.rows[0].layout(34.0, width);
         let y = self.rows[1].layout(y, width);
         self.show_pet.setFrame(rect(0.0, y + 7.0, 75.0, 28.0));

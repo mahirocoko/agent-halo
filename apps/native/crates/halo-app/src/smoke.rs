@@ -52,7 +52,6 @@ pub(crate) fn start(
         HoverExpanded,
         HoverCollapsed,
         KeyboardEntry,
-        Route(Surface::Focus),
         Route(Surface::Usage),
         Route(Surface::Runtime),
         Route(Surface::Services),
@@ -201,9 +200,9 @@ fn exercise(
             shell.pointer(Pointer::Entered);
         }
         Step::HoverExpanded => {
-            check_route(shell, Surface::Sessions)?;
+            check_route(shell, Surface::Focus)?;
             verify(!shell.notch.isKeyWindow(), "hover made the notch key")?;
-            capture(shell.view.view(), captures, "02-sessions")?;
+            capture(shell.view.view(), captures, "02-focus")?;
             println!(
                 "hover expanded={:.0}x{:.0} key=false",
                 shell.notch.frame().size.width,
@@ -226,27 +225,26 @@ fn exercise(
             menu.performActionForItemAtIndex(0);
         }
         Step::KeyboardEntry => {
-            check_route(shell, Surface::Sessions)?;
+            check_route(shell, Surface::Focus)?;
             verify(
                 shell.notch.isKeyWindow(),
                 "explicit tray Open did not make the notch key",
             )?;
             verify(
                 shell.notch.firstResponder().is_some_and(|responder| {
-                    let button: &objc2_app_kit::NSResponder =
-                        shell.view.button_for(Surface::Sessions);
+                    let button: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Focus);
                     std::ptr::eq(&*responder, button)
                 }),
-                "explicit tray Open did not focus the Sessions control",
+                "explicit tray Open did not focus the Focus control",
             )?;
-            println!("tray open key=true first-responder=Sessions foreground={current_pid:?}");
+            println!("tray open key=true first-responder=Focus foreground={current_pid:?}");
             for (code, route) in [
-                (124, Surface::Focus),
-                (123, Surface::Sessions),
+                (124, Surface::Usage),
+                (123, Surface::Focus),
                 (123, Surface::Services),
-                (115, Surface::Sessions),
+                (115, Surface::Focus),
                 (119, Surface::Services),
-                (115, Surface::Sessions),
+                (115, Surface::Focus),
             ] {
                 send_key(shell, "\u{f700}", code)?;
                 let responder: &objc2_app_kit::NSResponder = shell.view.button_for(route);
@@ -261,7 +259,7 @@ fn exercise(
             }
             println!("native roving keys select and focus tabs, including wrap and Home/End");
             send_key(shell, "\t", 48)?;
-            let focused: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Focus);
+            let focused: &objc2_app_kit::NSResponder = shell.view.button_for(Surface::Usage);
             verify(
                 shell
                     .notch
@@ -270,7 +268,7 @@ fn exercise(
                 "Tab did not move focus to the next native control",
             )?;
             send_key(shell, " ", 49)?;
-            println!("keyboard Tab → Focus and Space activated the route");
+            println!("keyboard Tab → Usage and Space activated the route");
         }
         Step::Route(route) => {
             check_route(shell, route)?;
@@ -305,7 +303,6 @@ fn exercise(
                     )?;
                     send_key(shell, "\u{1b}", 53)?;
                 }
-                Surface::Sessions => return Err("unreachable route step".into()),
             }
         }
         Step::EscapedPanel => {
@@ -444,19 +441,6 @@ fn fixture(surface: Surface) -> Board {
             .collect(),
     };
     let sections = match surface {
-        Surface::Sessions => vec![
-            section(
-                "Active",
-                &[
-                    ("example-app", "Codex · Native shell", "Working"),
-                    ("docs", "Letta Code · Draft outline", "Needs input"),
-                ],
-            ),
-            section(
-                "Completed",
-                &[("local-tools", "Cursor · Workspace cleanup", "Done")],
-            ),
-        ],
         Surface::Focus => vec![section(
             "Focus tools",
             &[
@@ -475,10 +459,10 @@ fn fixture(surface: Surface) -> Board {
             ],
         )],
         Surface::Runtime => vec![section(
-            "Agent processes",
+            "Official agent processes",
             &[
                 ("Codex", "example-app · one worker", "CPU 3.2%"),
-                ("Letta Code", "docs", "MEM 148 MB"),
+                ("Claude Code", "docs", "MEM 148 MB"),
             ],
         )],
         Surface::Services => vec![section(

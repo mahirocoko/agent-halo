@@ -4,11 +4,9 @@ set -euo pipefail
 packaging_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 native_dir="$(dirname -- "$packaging_dir")"
 target_dir="$native_dir/target"
-app_name='Agent Halo Native Preview.app'
-bundle_id='com.mahirocoko.agent-halo-native-preview'
+app_name='Agent Halo.app'
+bundle_id='com.mahirocoko.agent-halo'
 executable='halo-app'
-helper='halo-bridge'
-helper_id="$bundle_id.bridge"
 minimum_supported_macos='12.0'
 icon='agent-halo.icns'
 
@@ -73,7 +71,7 @@ executable_deployment() {
 
 require_supported_macos() {
   (( 10#${1%%.*} >= 10#${minimum_supported_macos%%.*} )) ||
-    fail "Deployment target $1 is below the preview minimum macOS $minimum_supported_macos"
+    fail "Deployment target $1 is below the minimum macOS $minimum_supported_macos"
 }
 
 verify_signature() {
@@ -90,7 +88,7 @@ validate_bundle() {
   local expected_deployment="${2:-}"
   local plist="$bundle/Contents/Info.plist"
   local macos_dir="$bundle/Contents/MacOS"
-  local version app_deployment helper_deployment minos
+  local version app_deployment minos
 
   [[ -d "$bundle" && ! -L "$bundle" ]] || fail "Expected an app directory at $bundle"
   [[ -s "$bundle/Contents/Resources/$icon" ]] || fail "Missing bundle icon: $icon"
@@ -108,10 +106,6 @@ validate_bundle() {
     fail 'Expected matching numeric bundle versions.'
   app_deployment="$(executable_deployment "$macos_dir/$executable")" ||
     fail "Expected a single-architecture macOS Mach-O executable at $macos_dir/$executable"
-  helper_deployment="$(executable_deployment "$macos_dir/$helper")" ||
-    fail "Expected a single-architecture macOS Mach-O executable at $macos_dir/$helper"
-  [[ "$app_deployment" == "$helper_deployment" ]] ||
-    fail "App and bridge architecture or deployment targets differ: $app_deployment and $helper_deployment"
   [[ -z "$expected_deployment" || "$app_deployment" == "$expected_deployment" ]] ||
     fail "Linked architecture or deployment target $app_deployment differs from build target $expected_deployment"
   minos="${app_deployment#* }"
@@ -119,7 +113,6 @@ validate_bundle() {
   [[ "$(plist_value LSMinimumSystemVersion "$plist")" == "$minos" ]] ||
     fail 'Bundle minimum macOS version differs from the executable.'
 
-  verify_signature "$macos_dir/$helper" "$helper_id"
   verify_signature "$bundle" "$bundle_id"
 }
 
@@ -142,7 +135,7 @@ build_bundle() {
   require_supported_macos "$deployment"
   export MACOSX_DEPLOYMENT_TARGET="$deployment"
   # Cargo can reuse a cached executable after the deployment target changes.
-  cargo_target_dir="$target_dir/native-preview-cargo-$deployment"
+  cargo_target_dir="$target_dir/native-bundle-cargo-$deployment"
   [[ ! -L "$cargo_target_dir" ]] || fail "Refusing symlink at $cargo_target_dir"
 
   pkgid="$(cargo pkgid --locked -p "$executable")"
@@ -154,21 +147,18 @@ build_bundle() {
   export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP="${CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP:-none}"
   cargo build --locked --release --package "$executable" --bin "$executable" \
     --target "$host" --target-dir "$cargo_target_dir" >&2
-  cargo build --locked --release --manifest-path "$native_dir/crates/$helper/Cargo.toml" \
-    --package "$helper" --bin "$helper" --target "$host" --target-dir "$cargo_target_dir" >&2
   release_dir="$cargo_target_dir/$host/release"
 
-  build_dir="$(mktemp -d "$target_dir/native-preview.XXXXXXXX")"
+  build_dir="$(mktemp -d "$target_dir/native-bundle.XXXXXXXX")"
   bundle="$build_dir/$app_name"
   plist="$bundle/Contents/Info.plist"
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-  /usr/bin/install -m 0755 "$release_dir/$executable" "$release_dir/$helper" "$bundle/Contents/MacOS"
+  /usr/bin/install -m 0755 "$release_dir/$executable" "$bundle/Contents/MacOS"
   /usr/bin/install -m 0644 "$packaging_dir/$icon" "$bundle/Contents/Resources/$icon"
   /usr/bin/install -m 0644 "$packaging_dir/Info.plist" "$plist"
   /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $version" "$plist"
   /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $version" "$plist"
   /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string $deployment" "$plist"
-  codesign --force --sign - --identifier "$helper_id" "$bundle/Contents/MacOS/$helper"
   codesign --force --sign - "$bundle"
   validate_bundle "$bundle" "$arch $deployment"
   printf '%s\n' "$bundle"
@@ -181,12 +171,12 @@ install_bundle() {
   prepare_target
   [[ "${source##*/}" == "$app_name" ]] || fail "Expected a $app_name build."
   source_dir="$(cd -- "$(dirname -- "$source")" && pwd -P)"
-  [[ "${source_dir%/*}" == "$target_dir" && "${source_dir##*/}" == native-preview.???????? ]] ||
+  [[ "${source_dir%/*}" == "$target_dir" && "${source_dir##*/}" == native-bundle.???????? ]] ||
     fail "Expected a bundle built in this checkout's $target_dir"
   source="$source_dir/$app_name"
   validate_bundle "$source"
 
-  install_dir="$target_dir/native-preview-test-install"
+  install_dir="$target_dir/native-test-install"
   mkdir -m 0700 "$install_dir" || fail "Cannot create a fresh install directory at $install_dir"
   bundle="$install_dir/$app_name"
   ditto "$source" "$bundle"
@@ -194,7 +184,7 @@ install_bundle() {
   printf '%s\n' "$bundle"
 }
 
-[[ "$(uname -s)" == Darwin ]] || fail 'Native preview packaging requires macOS.'
+[[ "$(uname -s)" == Darwin ]] || fail 'Native packaging requires macOS.'
 case "${1:-}" in
   build) [[ $# == 1 ]] || usage; build_bundle ;;
   validate) [[ $# == 2 ]] || usage; validate_bundle "$2" ;;

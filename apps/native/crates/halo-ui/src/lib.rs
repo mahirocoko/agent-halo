@@ -10,13 +10,16 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly, Message};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAccessibility, NSBezierPath, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
-    NSLineBreakMode, NSScrollView, NSTextAlignment, NSTextField, NSView,
+    NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSScrollView, NSTextAlignment,
+    NSTextField, NSView,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
+use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString, ns_string};
 use views::{Canvas, attach, clear, color, label, rect, round_rect};
+
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../resources/app-icon.png");
 
 const BOARD_INSET: f64 = 12.0;
 const NAV_HEIGHT: f64 = 32.0;
@@ -109,11 +112,12 @@ pub struct ShellView {
     nav: Vec<Retained<ActionButton>>,
     back: Retained<ActionButton>,
     close: Retained<ActionButton>,
+    brand_icon: Retained<NSImageView>,
     brand: Retained<NSTextField>,
     scroll: Retained<NSScrollView>,
     show_pet: Retained<ActionButton>,
     route_host: Retained<Canvas>,
-    routes: RefCell<[Option<RouteView>; 6]>,
+    routes: RefCell<[Option<RouteView>; 5]>,
     mounted: Cell<Option<Surface>>,
     mounted_size: Cell<NSSize>,
     surface: Rc<Cell<Surface>>,
@@ -164,6 +168,16 @@ impl ShellView {
         }
         attach(&root, &notch_button);
 
+        let brand_icon = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::ZERO);
+        let icon_data = NSData::with_bytes(APP_ICON_PNG);
+        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &icon_data) {
+            image.setSize(NSSize::new(18.0, 18.0));
+            brand_icon.setImage(Some(&image));
+        }
+        brand_icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        brand_icon.setAccessibilityElement(false);
+        attach(&root, &brand_icon);
+
         let brand = label(
             &root,
             "Agent Halo",
@@ -211,7 +225,7 @@ impl ShellView {
         route_host.setHidden(true);
         attach(&root, &route_host);
         // This button belongs to the document during the two views that expose the Pet.
-        let surface = Rc::new(Cell::new(Surface::Sessions));
+        let surface = Rc::new(Cell::new(Surface::Focus));
         let show_pet = ActionButton::new(mtm, "Show Pet", None, {
             let surface = surface.clone();
             move || {
@@ -244,6 +258,7 @@ impl ShellView {
             nav,
             back,
             close,
+            brand_icon,
             brand,
             scroll,
             show_pet,
@@ -426,10 +441,10 @@ impl ShellView {
         let height = size.height;
         let nav_y = layout.camera.height + 2.0;
         let board_y = nav_y + NAV_HEIGHT + NAV_GAP;
-        let action_size = 28.0_f64.min(width / 8.0);
-        let first_x = (width - BOARD_INSET - action_size * 7.0).max(10.0);
+        let action_size = 28.0_f64.min(width / 7.0);
+        let first_x = (width - BOARD_INSET - action_size * 6.0).max(10.0);
         let underline = first_x + action_size * (surface.index() as f64 + 0.5);
-        let tool_buttons = [first_x + action_size * 5.5, first_x + action_size * 6.5];
+        let tool_buttons = [first_x + action_size * 4.5, first_x + action_size * 5.5];
 
         self.root.setFrameSize(size);
         let drawing_expanded = layout.expanded || layout.reveal > 0.0;
@@ -525,16 +540,20 @@ impl ShellView {
         self.back.setAlphaValue(chrome_alpha);
         self.back
             .setFrame(rect(BOARD_INSET + 2.0, nav_y, 28.0, NAV_HEIGHT));
+        let show_brand = chrome_visible && (setup || first_x >= 132.0);
+        self.brand_icon.setHidden(!show_brand || setup);
+        self.brand_icon.setAlphaValue(chrome_alpha);
+        self.brand_icon
+            .setFrame(rect(BOARD_INSET + 2.0, nav_y + 7.0, 18.0, 18.0));
         self.brand.setStringValue(if setup {
             ns_string!("Setup")
         } else {
             ns_string!("Agent Halo")
         });
-        self.brand
-            .setHidden(!chrome_visible || (!setup && first_x < 110.0));
+        self.brand.setHidden(!show_brand);
         self.brand.setAlphaValue(chrome_alpha);
         self.brand.setFrame(rect(
-            BOARD_INSET + if setup { 35.0 } else { 2.0 },
+            BOARD_INSET + if setup { 35.0 } else { 25.0 },
             nav_y + 8.0,
             105.0,
             18.0,
@@ -553,7 +572,7 @@ impl ShellView {
             button.tint(Some(&color(if selected { signal } else { 0xcfd0d4 }, 1.0)));
         }
         self.close
-            .setFrame(rect(first_x + 6.0 * action_size, nav_y, action_size, 31.0));
+            .setFrame(rect(first_x + 5.0 * action_size, nav_y, action_size, 31.0));
         self.close.setHidden(!chrome_visible);
         self.close.setAlphaValue(chrome_alpha);
         if layout.expanded && chrome_visible && layout.settled {

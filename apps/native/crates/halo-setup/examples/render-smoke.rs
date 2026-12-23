@@ -3,13 +3,10 @@ fn main() {
     use std::{cell::RefCell, rc::Rc};
 
     use halo_setup::{
-        AssertionStatus, AwakeMode, BatteryPreference, BatteryStatus, BridgeStatus,
-        ClosedLidStatus, DisplayOption, DisplayPreference, DisplayStatus, Integration,
-        IntegrationStatus, LegacyImport, LegacyNativeFiles, MigrationCapability, PermissionStatus,
-        PetPreviewStatus, PreferenceEdit, SettingsChange, SetupAction, SetupSection, SetupSettings,
-        SetupStatus, SetupView, Store,
+        AssertionStatus, AwakeMode, BatteryPreference, BatteryStatus, ClosedLidStatus,
+        DisplayOption, DisplayPreference, DisplayStatus, Permission, PermissionStatus,
+        PetPreviewStatus, PreferenceEdit, SetupAction, SetupSection, SetupStatus, SetupView, Store,
     };
-    use halo_store::SettingKey;
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{
@@ -21,7 +18,6 @@ fn main() {
     use objc2_foundation::{
         NSDictionary, NSNumber, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
     };
-    use serde_json::json;
 
     define_class!(
         #[unsafe(super(NSView, NSResponder, NSObject))]
@@ -210,13 +206,6 @@ fn main() {
         name: "Primary fixture".into(),
     };
     let status = SetupStatus {
-        bridge: BridgeStatus::Offline("Synthetic bridge".into()),
-        integrations: [
-            IntegrationStatus::Installed("Fixture mod".into()),
-            IntegrationStatus::Missing(String::new()),
-            IntegrationStatus::Checking,
-            IntegrationStatus::Unavailable,
-        ],
         camera: PermissionStatus::NotDetermined,
         notifications: PermissionStatus::Allowed,
         display: DisplayStatus::Ready {
@@ -239,8 +228,6 @@ fn main() {
         },
         pet_preview: PetPreviewStatus::Ready,
         closed_lid: ClosedLidStatus::Off,
-        migration: MigrationCapability::Ready,
-        ..Default::default()
     };
 
     let view = mount();
@@ -426,134 +413,32 @@ fn main() {
         "AppKit visual assertions: wide selection contrasts, native checkbox role retained, Pet popups align at 320 and 830pt, bottom cue clears at the end"
     );
 
-    view.select_section(SetupSection::Connection);
-    click(&view, "setup-install-agy");
+    view.select_section(SetupSection::Permissions);
+    click(&view, "setup-camera-settings");
     assert!(matches!(
         actions.borrow().last(),
-        Some(SetupAction::Install(Integration::Antigravity))
+        Some(SetupAction::OpenPermissionSettings(Permission::Camera))
     ));
-    click(&view, "setup-choose-import");
-    assert!(matches!(
-        actions.borrow().last(),
-        Some(SetupAction::ChooseLegacyImport)
-    ));
-    let synthetic = || {
-        LegacyImport::decode(br#"{"schemaVersion":1,"values":{"agent-halo.pet":"haloform","agent-halo.keep-awake-mode":"off","agent-halo.deleted-sessions":{"fixture-imported":10}}}"#, LegacyNativeFiles::default()).unwrap()
-    };
-    view.stage_legacy_import(synthetic(), 0).unwrap();
-    click(&view, "setup-cancel-confirmation");
-    assert_eq!(SetupSettings::read(&store).unwrap(), saved);
-    view.stage_legacy_import(synthetic(), 0).unwrap();
-    click(&view, "setup-confirm-import");
-    assert!(
-        matches!(actions.borrow().last(), Some(SetupAction::SettingsReplaced { change: SettingsChange::Import(report), .. }) if report.imported.len() == 2 && report.conflicts.len() == 1)
-    );
-    let before_rollback = store
-        .apply(
-            view.settings().unwrap().revision,
-            [(
-                SettingKey::DeletedSessions,
-                Some(json!({ "fixture-imported": 10, "fixture-native": 20 })),
-            )]
-            .into(),
-        )
-        .unwrap();
-    view.reload_settings().unwrap();
-    click(&view, "setup-check-backup");
-    click(&view, "setup-review-rollback");
-    let copy = format!(
-        "Restore pre-import settings (revision {})? Later preference edits will be undone. Sessions you explicitly deleted after import stay deleted. You can use this backup once.",
-        saved.revision,
-    );
-    for (width, name) in [
-        (830.0, "setup-wide-rollback"),
-        (320.0, "setup-narrow-rollback"),
-    ] {
-        window.setContentSize(NSSize::new(width, 390.0));
-        let label = find_text(view.view(), &copy).expect("full rollback explanation");
-        let label_size = label.bounds().size;
-        let required = label
-            .cell()
-            .unwrap()
-            .cellSizeForBounds(bounds(label_size.width, 10_000.0));
-        capture(&board, name, output.as_deref());
-        assert!(
-            label_size.height >= required.height && fully_visible(&label),
-            "{name}: label {label_size:?}, required {required:?}, visible {:?}",
-            label.visibleRect(),
-        );
-        for id in ["setup-cancel-confirmation", "setup-confirm-rollback"] {
-            let button = control(&view, id);
-            assert!(fully_visible(&button), "{name}: {id} is clipped");
-        }
-    }
-    let action_count = actions.borrow().len();
-    click(&view, "setup-cancel-confirmation");
-    assert_eq!(actions.borrow().len(), action_count);
-    assert!(store.snapshot().unwrap() == before_rollback);
-    assert!(store.migration_backup().unwrap().is_some());
-    click(&view, "setup-review-rollback");
-    click(&view, "setup-confirm-rollback");
-    assert!(matches!(
-        actions.borrow().last(),
-        Some(SetupAction::SettingsReplaced {
-            change: SettingsChange::Rollback,
-            ..
-        })
-    ));
-    let mut rolled_back = SetupSettings::read(&store).unwrap();
-    assert!(rolled_back.revision > saved.revision);
-    rolled_back.revision = saved.revision;
-    assert_eq!(rolled_back, saved);
-    assert_eq!(
-        store.snapshot().unwrap().values[&SettingKey::DeletedSessions],
-        json!({ "fixture-native": 20 })
-    );
-    assert!(store.migration_backup().unwrap().is_none());
-    println!(
-        "Synthetic AppKit migration: cancellation kept the snapshot and backup; confirmed rollback restored preferences and preserved the explicit native session deletion"
-    );
     window.setContentSize(NSSize::new(830.0, 430.0));
-    capture(&board, "setup-wide-connection", output.as_deref());
+    capture(&board, "setup-wide-permissions", output.as_deref());
 
     view.set_status(SetupStatus::default());
     window.setContentSize(NSSize::new(1040.0, 416.0));
-    let install = find_button(view.view(), "setup-install-letta").unwrap();
-    assert!(!install.isEnabled());
+    let camera_btn = find_button(view.view(), "setup-camera-settings").unwrap();
+    assert!(!camera_btn.isEnabled());
     let action_count = actions.borrow().len();
     // SAFETY: This is the installed AppKit accessibility action on the synthetic disabled button.
-    let pressed: bool = unsafe { msg_send![&*install, accessibilityPerformPress] };
+    let pressed: bool = unsafe { msg_send![&*camera_btn, accessibilityPerformPress] };
     assert!(!pressed);
     assert_eq!(actions.borrow().len(), action_count);
-    let camera = find_text(
+    let _ = find_text(
         view.view(),
         "Unavailable. Movement uses the camera only after you choose a specific exercise.",
     )
     .unwrap();
-    let scroll = find_scroll(view.view()).unwrap();
-    let clip = scroll.contentView();
-    let document = scroll.documentView().unwrap();
-    let camera_frame = camera.convertRect_toView(camera.bounds(), Some(&document));
-    let boundary = camera_frame.origin.y + camera_frame.size.height / 2.0 + 2.0;
-    clip.scrollToPoint(NSPoint::new(0.0, boundary - clip.bounds().size.height));
-    scroll.reflectScrolledClipView(&clip);
-    let visible = scroll.documentVisibleRect();
-    assert!((visible.origin.y + visible.size.height - boundary).abs() < 1.0);
-    let faded = capture(&board, "setup-1040-camera-fade", output.as_deref());
-    let frame = scroll.convertRect_toView(scroll.bounds(), Some(&board));
-    let scale = faded.pixelsHigh() as f64 / board.bounds().size.height;
-    let edge_y = ((board.bounds().size.height - frame.origin.y - 2.0) * scale) as isize;
-    let edge_x = ((frame.origin.x + 15.0) * scale) as isize;
-    assert!(
-        (edge_x..edge_x + 500).all(|x| faded.colorAtX_y(x, edge_y).unwrap().redComponent() > 0.75)
-    );
-    let end = document.bounds().size.height - clip.bounds().size.height;
-    clip.scrollToPoint(NSPoint::new(0.0, end));
-    scroll.reflectScrolledClipView(&clip);
-    assert!(fully_visible(&control(&view, "setup-check-backup")));
-    capture(&board, "setup-1040-connection-end", output.as_deref());
+    capture(&board, "setup-1040-permissions", output.as_deref());
     println!(
-        "1040pt Camera text faded at the clipping edge; disabled installer rejected AX press; final backup control remained fully visible"
+        "Permissions section rendered with icons; disabled permission control rejected AX press"
     );
     window.setContentView(None);
 }

@@ -25,50 +25,41 @@ impl Panel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentHost {
-    Letta,
     Antigravity,
     Cursor,
     Codex,
-    Pi,
+    Claude,
 }
 
 impl AgentHost {
     pub(crate) fn wire_kind(self) -> &'static str {
         match self {
-            Self::Letta => "lettaHost",
             Self::Antigravity => "agyHost",
             Self::Cursor => "cursorHost",
             Self::Codex => "codexHost",
-            Self::Pi => "piHost",
+            Self::Claude => "claudeHost",
         }
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Letta => "Letta",
-            Self::Antigravity => "AGY",
+            Self::Antigravity => "Antigravity",
             Self::Cursor => "Cursor",
             Self::Codex => "Codex",
-            Self::Pi => "Pi Main",
+            Self::Claude => "Claude Code",
         }
     }
 
     pub(crate) fn label_for(kind: Option<&str>) -> &'static str {
-        [
-            Self::Letta,
-            Self::Antigravity,
-            Self::Cursor,
-            Self::Codex,
-            Self::Pi,
-        ]
-        .into_iter()
-        .find(|host| Some(host.wire_kind()) == kind)
-        .map_or("Unknown agent", Self::label)
+        [Self::Antigravity, Self::Cursor, Self::Codex, Self::Claude]
+            .into_iter()
+            .find(|host| Some(host.wire_kind()) == kind)
+            .map_or("Agent host", Self::label)
     }
 }
 
-/// Construct from trusted bridge event metadata. Supply at most one record per
-/// conversation, retaining its most recent trusted host identity.
+/// Construct from observed official agent process metadata. Supply at most one
+/// record per conversation/host identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTarget {
     pub conversation_id: String,
@@ -78,7 +69,6 @@ pub struct SessionTarget {
     pub cwd: Option<String>,
     pub project: String,
     pub host: AgentHost,
-    pub herdr_pane_id: Option<String>,
     pub last_activity_ms: u64,
     pub quiet: bool,
 }
@@ -474,8 +464,7 @@ mod tests {
             started_at_ms: 10,
             cwd: cwd.map(str::to_owned),
             project: "fixture".into(),
-            host: AgentHost::Pi,
-            herdr_pane_id: None,
+            host: AgentHost::Codex,
             last_activity_ms: activity,
             quiet: false,
         };

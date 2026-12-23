@@ -3,10 +3,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use halo_core::{PresenceStore, presence::SessionStatus, sessions::*};
 use halo_focus_ui::FocusView;
-use halo_platform::{Display, PanelKey};
-use halo_sessions_ui::{SessionAction, SessionsView};
+use halo_platform::PanelKey;
 use halo_setup::SetupView;
 use halo_store::Store;
 use halo_system_ui::{
@@ -21,8 +19,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize};
 
-#[path = "../src/session_pet.rs"]
-mod session_pet;
 #[allow(dead_code)]
 #[path = "../src/shell.rs"]
 mod shell;
@@ -95,48 +91,10 @@ fn main() {
         .view
         .set_route(Surface::Setup, Some(RouteView::new(setup.view())));
 
-    let sessions = SessionsView::new(mtm, NSRect::ZERO, {
-        let shell = Rc::downgrade(&shell);
-        move |action| {
-            if let (Some(shell), SessionAction::SelectionChanged(id)) = (shell.upgrade(), action) {
-                shell.set_session_selection(id.is_some());
-            }
-        }
-    });
-    let art = Rc::new(session_pet::Artwork::default());
-    let apply_pet = |appearance| {
-        let art = art.clone();
-        sessions.set_pet_renderer(move |row, rect, mtm| art.view(appearance, row, rect, mtm));
-    };
-    apply_pet(session_pet::Appearance::default());
-    shell
-        .view
-        .set_route(Surface::Sessions, Some(RouteView::new(sessions.view())));
-    let mut projection = PresenceStore::new().project(0, None);
-    projection.sessions.push(SessionSummary {
-        conversation_id: "offscreen-fixture".into(),
-        project: "Fixture project".into(),
-        workspace: "native-shell".into(),
-        workspace_path: Some("/fixture/native-shell".into()),
-        model: "Synthetic".into(),
-        activity: Activity {
-            kind: ActivityKind::Asking,
-            label: "Question",
-            detail: "Offscreen fixture".into(),
-        },
-        status: SessionStatus::Attention,
-        last_activity_at: "2026-01-01T00:00:00Z".into(),
-        last_activity_at_ms: 0,
-        herdr_target: None,
-        tasks: None,
-        tasks_observed_at: None,
-    });
-    sessions.apply(&projection, &[], 0, None);
-
     for width in [320.0, Surface::WIDTH] {
         for surface in Surface::ALL {
             shell.handle(Action::Select(surface));
-            paint(&shell, width, surface.height(1, false), true);
+            paint(&shell, width, surface.height(), true);
             let bitmap = render(root, output.as_deref(), &format!("{surface:?}-{width}"));
             if surface == Surface::Usage {
                 let header = descendants(root)
@@ -173,65 +131,10 @@ fn main() {
             .notch
             .makeFirstResponder(Some(shell.view.button_for(Surface::Services)));
         assert!(shell.key(PanelKey::NextTab));
-        assert_eq!(shell.surface.get(), Surface::Sessions);
+        assert_eq!(shell.surface.get(), Surface::Focus);
         println!("Native offscreen Tab, Escape and tab arrows passed at {width}pt");
     }
 
-    paint(&shell, Surface::WIDTH, 226.0, true);
-    let initial = render(root, output.as_deref(), "sessions-overview-default");
-    apply_pet(session_pet::Appearance {
-        loadout: halo_pet::Loadout::parse("1111").unwrap(),
-        ..Default::default()
-    });
-    let changed = render(root, output.as_deref(), "sessions-overview-custom-pet");
-    assert_ne!(
-        png(&initial),
-        png(&changed),
-        "changing loadout must repaint the row artwork"
-    );
-    shell.set_session_layout(1, false);
-    for width in [320.0, Surface::WIDTH] {
-        let display_frame = NSRect::new(NSPoint::ZERO, NSSize::new(width + 24.0, 700.0));
-        shell.display.replace(Some(Display {
-            id: 0,
-            name: "Offscreen fixture".into(),
-            frame: display_frame,
-            visible_frame: display_frame,
-            scale: 1.0,
-            notch_width: 184.0,
-            notch_height: 30.0,
-            has_hardware_notch: false,
-        }));
-        paint(&shell, width, 226.0, true);
-        let open = descendants(sessions.view())
-            .into_iter()
-            .find(|view| {
-                view.downcast_ref::<NSButton>().is_some_and(|button| {
-                    button
-                        .accessibilityLabel()
-                        .is_some_and(|label| label.to_string().contains("session details"))
-                })
-            })
-            .unwrap();
-        // SAFETY: Dispatch the fixture's own native button action.
-        unsafe { open.downcast_ref::<NSButton>().unwrap().performClick(None) };
-        assert!(sessions.selected_session_id().is_some());
-        assert_eq!(shell.notch.frame().size.height, 500.0);
-        sessions.set_detail(Some(SessionDetail {
-            summary: projection.sessions[0].clone(),
-            agent_name: "Fixture agent".into(),
-            cwd: "/fixture/native-shell".into(),
-            model: "Synthetic".into(),
-            permission_mode: "Fixture only".into(),
-            events: Vec::new(),
-        }));
-        render(root, output.as_deref(), &format!("sessions-detail-{width}"));
-        assert!(sessions.handle_escape());
-        assert_eq!(shell.notch.frame().size.height, 226.0);
-    }
-    println!(
-        "Sessions artwork changed with the loadout; detail and overview resized in the selection event at 320pt and 1040pt"
-    );
     assert!(!shell.notch.isVisible() && !app.isActive());
     println!("PASS AppKit offscreen shell");
 }

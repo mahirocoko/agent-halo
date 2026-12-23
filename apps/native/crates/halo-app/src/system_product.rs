@@ -3,8 +3,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 
-use halo_core::liveness::PROCESS_START_TOLERANCE_MS;
-use halo_runtime::ProtectedBridgeHost;
 use halo_store::{Error, SettingKey, Snapshot, Store};
 use halo_system_ui::{
     NativeBackend, PanelPreferences, QuotaMode, ResetMode, SessionTarget, SystemBackend,
@@ -20,6 +18,7 @@ use halo_system_ui::{
 use serde_json::{Value, json};
 
 const PROVIDERS: [&str; 4] = ["codex", "agy", "claude", "cursor"];
+const PROCESS_START_TOLERANCE_MS: u64 = 2_000;
 
 pub(crate) fn read_focus_layout(snapshot: &Snapshot) -> Option<[f64; 3]> {
     snapshot
@@ -383,9 +382,8 @@ impl GuardedBackend {
     }
 }
 
-const TRUST_UNAVAILABLE: &str = "Trusted agent host identities are unavailable or stale.";
+const TRUST_UNAVAILABLE: &str = "Agent host identities are unavailable.";
 const IDENTITY_UNAVAILABLE: &str = "Process identity is unavailable.";
-const BRIDGE_HOST_PROTECTED: &str = "Agent Halo bridge host is protected.";
 const SESSION_HOST_PROTECTED: &str = "Agent host is protected.";
 const PROTECTION_CHANGED: &str = "Service protection changed. Refresh Services and confirm again.";
 
@@ -401,22 +399,33 @@ pub(crate) struct ServiceAccess {
 struct ServiceAccessState {
     trusted: bool,
     generation: u64,
-    bridge_hosts: BTreeSet<ProtectedBridgeHost>,
     session_hosts: BTreeSet<(i32, u64)>,
 }
 
 impl ServiceAccess {
-    pub(crate) fn remember_bridge_hosts(&self, hosts: &[ProtectedBridgeHost]) -> Option<bool> {
-        let mut state = self.state.lock().ok()?;
-        let previous = state.bridge_hosts.len();
-        state.bridge_hosts.extend(hosts.iter().copied());
-        let changed = state.bridge_hosts.len() != previous;
-        if changed {
-            state.invalidate();
+    pub(crate) fn replace_session_hosts(&self, targets: Option<&[SessionTarget]>) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let Some(targets) = targets else {
+            state.session_hosts.clear();
+            if state.trusted {
+                state.invalidate();
+            }
+            return;
+        };
+        let hosts: BTreeSet<(i32, u64)> = targets
+            .iter()
+            .map(|target| (target.process_id, target.started_at_ms))
+            .collect();
+        if state.session_hosts != hosts {
+            state.session_hosts = hosts;
+            state.generation = state.generation.wrapping_add(1);
         }
-        Some(changed)
+        state.trusted = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn set_trusted(&self, trusted: bool) {
         if let Ok(mut state) = self.state.lock() {
             if !trusted && state.trusted {
@@ -427,6 +436,7 @@ impl ServiceAccess {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_session_hosts(&self, targets: &[SessionTarget]) {
         let hosts = targets
             .iter()
@@ -482,13 +492,6 @@ impl ServiceAccessState {
                 LocalServiceControlStatus::RevalidationUnavailable,
             ));
         };
-        if self
-            .bridge_hosts
-            .iter()
-            .any(|host| host.matches_process(pid, start))
-        {
-            return Some((BRIDGE_HOST_PROTECTED, LocalServiceControlStatus::NotAllowed));
-        }
         self.session_hosts
             .iter()
             .any(|&(host_pid, host_start)| {
@@ -686,18 +689,22 @@ mod tests {
     }
 
     #[test]
-    fn bridge_host_protection_covers_every_port_and_revalidates_start_time() {
-        use halo_system_ui::local_services::LocalServiceControlMode;
+    fn official_host_protection_covers_every_port_and_revalidates_start_time() {
+        use halo_system_ui::{AgentHost, local_services::LocalServiceControlMode};
 
         let access = ServiceAccess::default();
-        access.set_trusted(true);
-        let host = ProtectedBridgeHost {
+        let host = SessionTarget {
+            conversation_id: "codex-9999".into(),
+            event_id: "host-9999".into(),
             process_id: 9999,
-            source_started_at_ms: 10_000,
+            started_at_ms: 10_000,
+            cwd: None,
+            project: "Codex".into(),
+            host: AgentHost::Codex,
+            last_activity_ms: 10_000,
+            quiet: false,
         };
-        assert_eq!(access.remember_bridge_hosts(&[host]), Some(true));
-        assert!(!access.state.lock().unwrap().trusted);
-        assert_eq!(access.remember_bridge_hosts(&[]), Some(false));
+        access.set_session_hosts(std::slice::from_ref(&host));
         access.set_trusted(true);
 
         let mut snapshot = FixtureBackend::default().services(Vec::new());
@@ -772,7 +779,7 @@ mod tests {
 
     #[test]
     fn confirmation_captures_generation_before_the_worker_starts() {
-        use halo_system_ui::local_services::LocalServiceControlMode;
+        use halo_system_ui::{AgentHost, local_services::LocalServiceControlMode};
 
         let access = Arc::new(ServiceAccess::default());
         access.set_trusted(true);
@@ -785,13 +792,17 @@ mod tests {
             mode: LocalServiceControlMode::Stop,
         };
         let pending = backend.prepare_control(request.clone());
-        assert_eq!(
-            access.remember_bridge_hosts(&[ProtectedBridgeHost {
-                process_id: 9999,
-                source_started_at_ms: 10_000,
-            }]),
-            Some(true)
-        );
+        access.set_session_hosts(&[SessionTarget {
+            conversation_id: "codex-9999".into(),
+            event_id: "host-9999".into(),
+            process_id: 9999,
+            started_at_ms: 10_000,
+            cwd: None,
+            project: "Codex".into(),
+            host: AgentHost::Codex,
+            last_activity_ms: 10_000,
+            quiet: false,
+        }]);
         access.set_trusted(true);
         let stale = pending();
         assert_eq!(
@@ -807,38 +818,6 @@ mod tests {
             fixture_control_result(request)
         });
         assert_eq!(fresh.status, LocalServiceControlStatus::AlreadyStopped);
-    }
-
-    #[test]
-    fn protection_update_invalidates_a_worker_already_revalidating() {
-        use halo_system_ui::local_services::LocalServiceControlMode;
-
-        let access = ServiceAccess::default();
-        access.set_trusted(true);
-        let request = LocalServiceControlRequest {
-            process_id: 9999,
-            process_start_time_ms: 10_000,
-            bind_address: "127.0.0.1".into(),
-            port: 41000,
-            mode: LocalServiceControlMode::ForceKill,
-        };
-        let generation = access.decision(&request).unwrap();
-        assert!(access.is_current(generation));
-
-        // A worker can be validating the listener while AppKit publishes a host.
-        assert_eq!(
-            access.remember_bridge_hosts(&[ProtectedBridgeHost {
-                process_id: request.process_id,
-                source_started_at_ms: request.process_start_time_ms,
-            }]),
-            Some(true)
-        );
-        access.set_trusted(true);
-        assert!(access.dispatch_guard(generation).is_none());
-        assert_eq!(
-            access.decision(&request),
-            Err((BRIDGE_HOST_PROTECTED, LocalServiceControlStatus::NotAllowed))
-        );
     }
 
     #[test]
@@ -863,7 +842,6 @@ mod tests {
             cwd: None,
             project: "Fixture".into(),
             host: AgentHost::Codex,
-            herdr_pane_id: None,
             last_activity_ms: 20_000,
             quiet: false,
         };
@@ -881,11 +859,26 @@ mod tests {
         let generation = access.state.lock().unwrap().generation;
         target.event_id = "fixture-2".into();
         target.last_activity_ms += 1;
-        access.set_session_hosts(&[target]);
+        access.replace_session_hosts(Some(std::slice::from_ref(&target)));
         assert!(access.is_current(generation));
-        access.set_trusted(false);
-        access.set_trusted(true);
+        // Failing discovery (None) clears trust and invalidates generation atomically.
+        access.replace_session_hosts(None);
         assert!(!access.is_current(generation));
+        assert_eq!(
+            access.decision(&request),
+            Err((
+                TRUST_UNAVAILABLE,
+                LocalServiceControlStatus::RevalidationUnavailable
+            ))
+        );
+        access.replace_session_hosts(Some(&[target]));
+        assert_eq!(
+            access.decision(&request),
+            Err((
+                SESSION_HOST_PROTECTED,
+                LocalServiceControlStatus::NotAllowed
+            ))
+        );
     }
 
     #[test]

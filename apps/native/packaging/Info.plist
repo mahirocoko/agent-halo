@@ -5,22 +5,22 @@
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
   <key>CFBundleDisplayName</key>
-  <string>Agent Halo Native Preview</string>
+  <string>Agent Halo</string>
   <key>CFBundleExecutable</key>
   <string>halo-app</string>
   <key>CFBundleIconFile</key>
   <string>agent-halo.icns</string>
   <key>CFBundleIdentifier</key>
-  <string>com.mahirocoko.agent-halo-native-preview</string>
+  <string>com.mahirocoko.agent-halo</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
-  <string>Agent Halo Native Preview</string>
+  <string>Agent Halo</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSUIElement</key>
   <true/>
   <key>NSCameraUsageDescription</key>
-  <string>If you start a Movement Break, Agent Halo Native Preview uses the camera to track your exercise poses on this Mac.</string>
+  <string>If you start a Movement Break, Agent Halo uses the camera to track your exercise poses on this Mac.</string>
 </dict>
 </plist>

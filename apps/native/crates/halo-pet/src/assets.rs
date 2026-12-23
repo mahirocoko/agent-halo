@@ -1,8 +1,8 @@
-//! Embedded artwork comes directly from the tracked desktop roster.
+//! Embedded artwork comes directly from the native resources roster.
 macro_rules! sprite_sheet {
     ($path:literal) => {
         include_bytes!(concat!(
-            "../../../../desktop/public/mascots/agent-halo-roster/",
+            "../../../resources/mascots/agent-halo-roster/",
             $path,
             ".png"
         )) as &'static [u8]
@@ -14,7 +14,7 @@ macro_rules! parts {
         [$((
             $name,
             include_bytes!(concat!(
-                "../../../../desktop/public/mascots/agent-halo-roster/body/halo-bot/parts/",
+                "../../../resources/mascots/agent-halo-roster/body/halo-bot/parts/",
                 $category, "/", $name, ".png"
             )) as &'static [u8],
         )),+]
@@ -51,7 +51,7 @@ macro_rules! haloform {
     };
     ($surface:literal, $motion:literal) => {
         include_bytes!(concat!(
-            "../../../../desktop/public/mascots/agent-halo-roster/body/haloform/",
+            "../../../resources/mascots/agent-halo-roster/body/haloform/",
             $surface,
             "/",
             $motion,

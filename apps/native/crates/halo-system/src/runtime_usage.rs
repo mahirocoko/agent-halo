@@ -79,6 +79,94 @@ pub struct RuntimeUsageState {
     target_identities: Mutex<HashMap<(String, String, i32), u64>>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredAgentHost {
+    pub kind: &'static str,
+    pub process_id: i32,
+    pub start_time_ms: u64,
+    pub cwd: Option<String>,
+    pub project: String,
+    pub process_name: String,
+    pub is_gui_app: bool,
+    pub total_cpu_ns: Option<u64>,
+}
+
+pub fn classify_official_agent_process(
+    process_name: &str,
+    executable_path: Option<&str>,
+) -> Option<&'static str> {
+    let name = process_name.trim().to_ascii_lowercase();
+    let path = executable_path
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let basename = path
+        .rsplit('/')
+        .next()
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or(name.as_str());
+
+    if name.contains("halo-app")
+        || basename.contains("halo-app")
+        || name.contains("letta")
+        || path.contains("letta")
+        || name.contains("herdr")
+        || path.contains("herdr")
+        || basename == "pi"
+        || name == "pi"
+        || path.contains("/pi-agent")
+        || path.contains(".app/contents/frameworks/")
+        || basename.contains(" helper")
+        || name.contains(" helper")
+    {
+        return None;
+    }
+
+    if basename == "codex"
+        || basename == "codex-app-server"
+        || basename.starts_with("codex-")
+        || path.ends_with("/codex.app/contents/macos/codex")
+        || matches!(name.as_str(), "codex" | "codex-app-server")
+    {
+        return Some("codexHost");
+    }
+    if basename == "claude"
+        || basename == "claude-code"
+        || path.ends_with("/claude.app/contents/macos/claude")
+        || matches!(name.as_str(), "claude" | "claude-code")
+    {
+        return Some("claudeHost");
+    }
+    if basename == "antigravity"
+        || basename == "antigravity-acp"
+        || basename == "agy"
+        || path.ends_with("/antigravity.app/contents/macos/antigravity")
+        || path.ends_with("/antigravity-acp")
+        || matches!(name.as_str(), "antigravity" | "antigravity-acp" | "agy")
+    {
+        return Some("agyHost");
+    }
+    if basename == "cursor-agent"
+        || basename == "cursor"
+        || path.ends_with("/cursor.app/contents/macos/cursor")
+        || matches!(name.as_str(), "cursor-agent" | "cursor")
+    {
+        return Some("cursorHost");
+    }
+    None
+}
+
+fn project_name_for_cwd(cwd: Option<&str>, fallback: &str) -> String {
+    cwd.and_then(|path| {
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+    })
+    .map(str::to_owned)
+    .unwrap_or_else(|| fallback.to_owned())
+}
+
 #[derive(Debug, Clone)]
 struct BasicProcess {
     pid: i32,
@@ -314,6 +402,107 @@ mod macos {
             )
         };
         (result == 0).then_some(info)
+    }
+
+    fn process_executable_path(pid: i32) -> Option<String> {
+        let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        let read = unsafe {
+            libc::proc_pidpath(
+                pid,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                buffer.len() as u32,
+            )
+        };
+        if read <= 0 {
+            return None;
+        }
+        let end = (read as usize).min(buffer.len());
+        let path = String::from_utf8_lossy(&buffer[..end]).into_owned();
+        (!path.is_empty()).then_some(path)
+    }
+
+    fn read_bsd_info(pid: i32, current_uid: u32) -> Option<(u64, String)> {
+        let mut info = unsafe { std::mem::zeroed::<libc::proc_bsdinfo>() };
+        let expected_size = size_of::<libc::proc_bsdinfo>() as i32;
+        let read = unsafe {
+            *libc::__error() = 0;
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast::<c_void>(),
+                expected_size,
+            )
+        };
+        if read != expected_size || info.pbi_pid != pid as u32 || info.pbi_uid != current_uid {
+            return None;
+        }
+        let start_time_ms = info
+            .pbi_start_tvsec
+            .saturating_mul(1_000)
+            .saturating_add(info.pbi_start_tvusec / 1_000);
+        if start_time_ms == 0 {
+            return None;
+        }
+        let name = bounded_c_chars(info.pbi_name.as_ptr(), info.pbi_name.len());
+        Some((start_time_ms, name))
+    }
+
+    pub fn discover_official_hosts() -> Option<Vec<DiscoveredAgentHost>> {
+        let pids = scan_pids(list_all_pids)?;
+        let self_pid = std::process::id() as i32;
+        let current_uid = unsafe { libc::geteuid() };
+        let mut hosts = Vec::new();
+        for pid in pids {
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            let Some((start_time_ms, name)) = read_bsd_info(pid, current_uid) else {
+                continue;
+            };
+            let exec_path = process_executable_path(pid);
+            let Some(kind) = classify_official_agent_process(&name, exec_path.as_deref()) else {
+                continue;
+            };
+            let cwd = process_cwd(pid);
+            let total_cpu_ns = rusage(pid).map(|usage| {
+                mach_time_to_ns(usage.ri_user_time.saturating_add(usage.ri_system_time))
+            });
+            // Re-verify process identity after reading path/cwd/rusage to defend against PID reuse.
+            let Some((confirmed_start_ms, _)) = read_bsd_info(pid, current_uid) else {
+                continue;
+            };
+            if confirmed_start_ms != start_time_ms {
+                continue;
+            }
+            let is_gui_app = exec_path
+                .as_deref()
+                .is_some_and(|path| path.to_ascii_lowercase().contains(".app/contents/macos/"));
+            let fallback = match kind {
+                "codexHost" => "Codex",
+                "claudeHost" => "Claude Code",
+                "agyHost" => "Antigravity",
+                "cursorHost" => "Cursor",
+                _ => &name,
+            };
+            let project = project_name_for_cwd(cwd.as_deref(), fallback);
+            if hosts.len() >= 64 {
+                // Fail closed instead of silently truncating the trusted host set.
+                return None;
+            }
+            hosts.push(DiscoveredAgentHost {
+                kind,
+                process_id: pid,
+                start_time_ms,
+                cwd,
+                project,
+                process_name: name,
+                is_gui_app,
+                total_cpu_ns,
+            });
+        }
+        hosts.sort_by_key(|host| (host.process_id, host.start_time_ms));
+        Some(hosts)
     }
 
     pub fn sample(
@@ -876,6 +1065,20 @@ mod macos {
     }
 }
 
+/// Discovers running official AI agent host processes (Codex, Claude Code,
+/// Cursor, Antigravity) owned by the current user on macOS.
+/// Returns `None` if the process inventory could not be read completely.
+pub fn discover_official_agent_hosts() -> Option<Vec<DiscoveredAgentHost>> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::discover_official_hosts()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(Vec::new())
+    }
+}
+
 /// Samples trusted bridge event identities supplied by the caller.
 pub fn runtime_usage(
     targets: Vec<RuntimeUsageTarget>,
@@ -977,6 +1180,90 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&snapshots[0]).unwrap()["status"],
             "unavailable"
+        );
+    }
+
+    #[test]
+    fn official_agent_classifier_matches_only_supported_official_hosts() {
+        assert_eq!(
+            classify_official_agent_process("codex", Some("/opt/homebrew/bin/codex")),
+            Some("codexHost")
+        );
+        assert_eq!(
+            classify_official_agent_process("claude", Some("/usr/local/bin/claude")),
+            Some("claudeHost")
+        );
+        // Empty executable path must fall back to process_name rather than failing closed.
+        assert_eq!(
+            classify_official_agent_process("claude", None),
+            Some("claudeHost")
+        );
+        // Node/Bun-hosted official CLIs that set process.title/pbi_name.
+        assert_eq!(
+            classify_official_agent_process("claude", Some("/opt/homebrew/bin/node")),
+            Some("claudeHost")
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "antigravity-acp",
+                Some("/Users/test/.t3/providers/antigravity/antigravity-acp")
+            ),
+            Some("agyHost")
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "Cursor",
+                Some("/Applications/Cursor.app/Contents/MacOS/Cursor")
+            ),
+            Some("cursorHost")
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "Claude",
+                Some("/Applications/Claude.app/Contents/MacOS/Claude")
+            ),
+            Some("claudeHost")
+        );
+        // Electron/macOS nested helpers must NOT flood the host list.
+        assert_eq!(
+            classify_official_agent_process(
+                "Claude Helper (Renderer)",
+                Some("/Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)")
+            ),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "Codex Helper (GPU)",
+                Some("/Applications/Codex.app/Contents/Frameworks/Codex Helper (GPU).app/Contents/MacOS/Codex Helper (GPU)")
+            ),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "Antigravity Helper",
+                Some("/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper")
+            ),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process("letta", Some("/usr/local/bin/letta")),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process(
+                "herdr",
+                Some("/Applications/Herdr.app/Contents/MacOS/herdr")
+            ),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process("pi", Some("/usr/local/bin/pi")),
+            None
+        );
+        assert_eq!(
+            classify_official_agent_process("halo-app", Some("/tmp/halo-app")),
+            None
         );
     }
 }

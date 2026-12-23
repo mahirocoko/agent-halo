@@ -2,7 +2,6 @@
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
     #[default]
-    Sessions,
     Focus,
     Usage,
     Runtime,
@@ -11,16 +10,9 @@ pub enum Surface {
 }
 
 impl Surface {
-    pub const TABS: [Self; 5] = [
-        Self::Sessions,
-        Self::Focus,
-        Self::Usage,
-        Self::Runtime,
-        Self::Services,
-    ];
+    pub const TABS: [Self; 4] = [Self::Focus, Self::Usage, Self::Runtime, Self::Services];
 
-    pub const ALL: [Self; 6] = [
-        Self::Sessions,
+    pub const ALL: [Self; 5] = [
         Self::Focus,
         Self::Usage,
         Self::Runtime,
@@ -30,7 +22,6 @@ impl Surface {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Sessions => "Sessions",
             Self::Focus => "Focus",
             Self::Usage => "Usage",
             Self::Runtime => "Runtime",
@@ -41,11 +32,8 @@ impl Surface {
 
     pub const WIDTH: f64 = 1040.0;
 
-    pub fn height(self, session_rows: usize, session_detail: bool) -> f64 {
+    pub fn height(self) -> f64 {
         match self {
-            Self::Sessions if session_detail => 500.0,
-            Self::Sessions if session_rows == 0 => 218.0,
-            Self::Sessions => (226.0 + 31.0 * session_rows.saturating_sub(3) as f64).min(440.0),
             Self::Usage => 440.0,
             _ => 500.0,
         }
@@ -60,18 +48,16 @@ impl Surface {
 
     pub(crate) fn symbol(self) -> &'static str {
         match self {
-            Self::Sessions => "rectangle.stack",
             Self::Focus => "timer",
-            Self::Usage => "chart.bar",
-            Self::Runtime => "waveform.path",
-            Self::Services => "network",
-            Self::Setup => "gearshape",
+            Self::Usage => "chart.bar.fill",
+            Self::Runtime => "cpu",
+            Self::Services => "server.rack",
+            Self::Setup => "gearshape.fill",
         }
     }
 
     pub(crate) fn palette(self) -> (u32, u32, u32) {
         match self {
-            Self::Sessions => (0x7fba8f, 0x102419, 0x97c4a3),
             Self::Focus => (0xb59ae0, 0x211730, 0xc3abe4),
             Self::Usage => (0xe1d49f, 0x282211, 0xe0cf85),
             Self::Runtime => (0x1a3350, 0xf2f6fc, 0x8daecf),

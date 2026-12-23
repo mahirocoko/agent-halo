@@ -11,21 +11,16 @@ objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 halo-platform.workspace = true
 halo-ui.workspace = true
-halo-core = { path = "../halo-core" }
 halo-focus = { path = "../halo-focus" }
 halo-focus-ui = { path = "../halo-focus-ui" }
 halo-pet = { path = "../halo-pet" }
 halo-power = { path = "../halo-power" }
-halo-sessions-ui = { path = "../halo-sessions-ui" }
 halo-setup = { path = "../halo-setup" }
 halo-store = { path = "../halo-store" }
+halo-system = { path = "../halo-system" }
 halo-system-ui = { path = "../halo-system-ui" }
+halo-companion = { path = "../halo-companion" }
 serde_json = "1"
 tempfile = "3"
-halo-companion = { path = "../halo-companion" }
-halo-runtime = { path = "../halo-runtime" }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-halo-integrations = { path = "../halo-integrations" }
 libc = "0.2"
-halo-terminal = { path = "../halo-terminal" }
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"] }

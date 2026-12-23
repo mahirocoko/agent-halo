@@ -1,11 +1,10 @@
 #![cfg(target_os = "macos")]
 
 use halo_setup::{
-    AwakeMode, AwakeTarget, BatteryPreference, BodyState, DisplayPreference, LegacyImport,
-    LegacyNativeFiles, Motion, PartCategory, PetIdentity, PetSize, PreferenceEdit, SetupSettings,
-    Store,
+    AwakeMode, AwakeTarget, BatteryPreference, BodyState, DisplayPreference, Motion, PartCategory,
+    PetIdentity, PetSize, PreferenceEdit, SetupSettings, Store,
 };
-use halo_store::{Error, SettingKey};
+use halo_store::{Error, LegacyImport, LegacyNativeFiles, SettingKey};
 
 #[test]
 fn setup_edits_round_trip_through_the_shared_store() {

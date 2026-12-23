@@ -1,8 +1,6 @@
 mod integrated_smoke;
-mod migration;
 mod power_product;
 mod product;
-mod session_pet;
 mod shell;
 mod smoke;
 mod system_product;
@@ -16,7 +14,9 @@ use halo_platform::{Display, DisplayPreference};
 use halo_ui::{Action, Ambient, Board, PetPurpose, Surface};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
     NSApplicationDidChangeScreenParametersNotification, NSApplicationTerminateReply, NSEvent,
@@ -24,10 +24,13 @@ use objc2_app_kit::{
     NSVariableStatusItemLength, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_foundation::{
-    NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, ns_string,
+    NSData, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSPoint, NSSize,
+    ns_string,
 };
 use product::Product;
 use shell::Shell;
+
+const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../resources/tray-icon.png");
 
 /// Main-thread projection handle. It stops targeting the shell after the AppKit run loop exits.
 #[derive(Clone)]
@@ -223,7 +226,6 @@ impl Delegate {
                     mtm,
                     &shell,
                     options.as_ref().map(|options| options.root.as_path()),
-                    options.as_ref().and_then(|options| options.bridge.clone()),
                     options.as_ref().is_some_and(|options| options.reopen),
                 );
                 match product {
@@ -257,14 +259,18 @@ impl Delegate {
         let tray = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         if let Some(button) = tray.button(mtm) {
             let title = ns_string!("Agent Halo");
-            let image = if objc2::available!(macos = 11.0) {
-                NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                    ns_string!("circle.dotted.circle"),
-                    Some(title),
-                )
-            } else {
-                None
-            };
+            let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(TRAY_ICON_PNG))
+                .inspect(|image| image.setSize(NSSize::new(18.0, 18.0)))
+                .or_else(|| {
+                    if objc2::available!(macos = 11.0) {
+                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                            ns_string!("circle.dotted.circle"),
+                            Some(title),
+                        )
+                    } else {
+                        None
+                    }
+                });
             if let Some(image) = image {
                 image.setTemplate(true);
                 button.setImage(Some(&image));
@@ -369,10 +375,7 @@ pub fn run_shell_smoke(capture_directory: Option<PathBuf>) -> Result<(), String>
     launch(None, Mode::ShellSmoke(smoke::Options { capture_directory }))
 }
 
-pub fn run_smoke(
-    capture_directory: Option<PathBuf>,
-    bridge: Option<PathBuf>,
-) -> Result<(), String> {
+pub fn run_smoke(capture_directory: Option<PathBuf>) -> Result<(), String> {
     let owned_root = tempfile::Builder::new()
         .prefix(integrated_smoke::PROFILE_PREFIX)
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -387,7 +390,6 @@ pub fn run_smoke(
         None,
         Mode::IntegratedSmoke(integrated_smoke::Options {
             capture_directory,
-            bridge: bridge.clone(),
             root: root.clone(),
             reopen: false,
             completed: completed.clone(),
@@ -395,10 +397,7 @@ pub fn run_smoke(
     );
     // Instrumented probe runs can supply their own stopping condition.
     let result = if completed.get() {
-        match (
-            smoke_result,
-            integrated_smoke::relaunch(&root, bridge.as_deref()),
-        ) {
+        match (smoke_result, integrated_smoke::relaunch(&root)) {
             (Err(smoke), Err(reopen)) => Err(format!("{smoke}. {reopen}")),
             (smoke, reopen) => smoke.and(reopen),
         }
@@ -424,13 +423,12 @@ pub fn run_smoke(
 }
 
 #[doc(hidden)]
-pub fn run_smoke_reopen(profile: &std::ffi::OsStr, bridge: Option<PathBuf>) -> Result<(), String> {
+pub fn run_smoke_reopen(profile: &std::ffi::OsStr) -> Result<(), String> {
     let root = integrated_smoke::reopen_profile(profile)?;
     launch(
         None,
         Mode::IntegratedSmoke(integrated_smoke::Options {
             capture_directory: None,
-            bridge,
             root,
             reopen: true,
             completed: Rc::new(Cell::new(false)),

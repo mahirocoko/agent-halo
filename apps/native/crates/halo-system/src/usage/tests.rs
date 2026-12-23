@@ -759,40 +759,6 @@ fn antigravity_cloud_summary_accepts_the_bare_remote_envelope() {
 }
 
 #[test]
-fn cursor_usage_cache_failure_keeps_usage_result() {
-    let usage = serde_json::json!({
-        "billingCycleEnd": 1_900_000_000_000_i64,
-        "planUsage": {
-            "autoPercentUsed": 10,
-            "apiPercentUsed": 20,
-            "remaining": 500
-        }
-    });
-    let root = std::env::temp_dir()
-        .canonicalize()
-        .expect("temp")
-        .join(format!("agent-halo-cursor-iso-{}", std::process::id()));
-    std::fs::create_dir_all(&root).expect("sandbox");
-    let blocker = root.join("blocker");
-    std::fs::write(&blocker, b"x").expect("blocker");
-    let context = cursor_usage_cache::CursorCachePublishContext {
-        env_override: Some(blocker.join("cache").to_string_lossy().into_owned()),
-        home: root.clone(),
-        now_ms: 1_789_110_000_000,
-    };
-    let before = build_cursor_usage_snapshot(usage.clone(), Some("Pro".into())).expect("usage");
-    assert!(cursor_usage_cache::publish_cursor_period_cache(&usage, &context).is_err());
-    let after = build_cursor_usage_snapshot(usage, Some("Pro".into())).expect("usage");
-    assert_eq!(before.provider_id, after.provider_id);
-    assert_eq!(before.plan, after.plan);
-    assert_eq!(
-        serde_json::to_value(&before.lines).expect("lines"),
-        serde_json::to_value(&after.lines).expect("lines")
-    );
-    assert!(!root.join(".letta").exists());
-    let _ = std::fs::remove_dir_all(&root);
-}
-#[test]
 fn cursor_cache_publication_requires_a_successful_direct_period_read() {
     use std::cell::Cell;
 

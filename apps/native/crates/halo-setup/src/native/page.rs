@@ -5,24 +5,27 @@ use halo_pet::{Presence, SpriteFrame, SpriteRenderer, SpriteSurface};
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSControlStateValueOff, NSControlStateValueOn, NSPopUpButton, NSResponder, NSTextField, NSView,
+    NSAccessibility, NSControlStateValueOff, NSControlStateValueOn, NSFontWeightSemibold, NSImage,
+    NSImageScaling, NSImageSymbolConfiguration, NSImageView, NSPopUpButton, NSResponder,
+    NSTextField, NSView,
 };
-use objc2_foundation::{NSObject, NSRect};
+use objc2_foundation::{NSObject, NSRect, NSString};
 
 use super::controls::{ButtonStyle, Control, FlippedView, LabelKind, label, line_height, rect};
-use super::paint::Mark;
-use super::{BackupState, Confirmation, Inner};
+use super::paint::{Mark, ink};
+use super::{Confirmation, Inner};
 use crate::{
-    AssertionStatus, AwakeMode, AwakeTarget, BatteryPreference, BridgeStatus, ClosedLidStatus,
-    DisplayStatus, Integration, IntegrationStatus, MOTION_STATES, MigrationCapability, Motion,
-    MotionMap, PartCategory, Permission, PermissionStatus, PetIdentity, PetPreviewStatus, PetSize,
-    PreferenceEdit, SetupAction, SetupSection, SetupSettings, SetupStatus,
+    AssertionStatus, AwakeMode, AwakeTarget, BatteryPreference, ClosedLidStatus, DisplayStatus,
+    MOTION_STATES, Motion, MotionMap, PartCategory, Permission, PermissionStatus, PetIdentity,
+    PetPreviewStatus, PetSize, PreferenceEdit, SetupAction, SetupSection, SetupSettings,
+    SetupStatus,
 };
 
 pub(super) const THRESHOLD_ID: &str = "setup-battery-threshold";
 const GAP: f64 = 8.0;
 const CONTROL_HEIGHT: f64 = 28.0;
 const THUMBNAIL: f64 = 42.0;
+const ICON_SIZE: f64 = 15.0;
 
 struct Sprite {
     renderer: Rc<SpriteRenderer>,
@@ -49,6 +52,7 @@ struct Row {
     detail: Option<Retained<NSTextField>>,
     controls: Vec<Control>,
     thumbnail: Option<Retained<Thumbnail>>,
+    icon: Option<Retained<NSImageView>>,
     style: RowStyle,
 }
 
@@ -80,7 +84,10 @@ impl Page {
             editable: inner.settings.borrow().is_some(),
         };
         let (name, detail) = match section {
-            SetupSection::Connection => ("Connection", "Bridge, agent integration and permissions"),
+            SetupSection::Permissions => (
+                "Permissions",
+                "Camera and notification access for Focus and Movement Break",
+            ),
             SetupSection::Pet => ("Pet", "Companion identity and completion preview"),
             SetupSection::Display => ("Display", "Screen placement and power behavior"),
         };
@@ -102,7 +109,7 @@ impl Page {
             );
         }
         match section {
-            SetupSection::Connection => builder.connection(&status),
+            SetupSection::Permissions => builder.permissions(&status),
             SetupSection::Pet => builder.pet(settings, &status),
             SetupSection::Display => builder.display(settings, &status),
         }
@@ -143,6 +150,9 @@ impl Page {
             let inset = if let Some(thumbnail) = &row.thumbnail {
                 thumbnail.setFrame(rect(left, start, THUMBNAIL, THUMBNAIL));
                 THUMBNAIL + GAP
+            } else if let Some(icon) = &row.icon {
+                icon.setFrame(rect(left, start + 1.5, ICON_SIZE, ICON_SIZE));
+                ICON_SIZE + 6.0
             } else {
                 0.0
             };
@@ -151,7 +161,7 @@ impl Page {
                 y += 2.0;
                 y += position_label(detail, left + inset, y, copy_width - inset);
             }
-            if inset > 0.0 {
+            if row.thumbnail.is_some() {
                 y = y.max(start + THUMBNAIL);
             }
             let mut x = if beside {
@@ -210,15 +220,26 @@ impl Builder<'_> {
         self.inner.mtm
     }
 
-    fn heading(&mut self, title: &str, detail: &str) {
-        self.append(title, detail, Vec::new(), RowStyle::Heading);
-    }
-
     fn row(&mut self, title: &str, detail: &str, controls: Vec<Control>) {
-        self.append(title, detail, controls, RowStyle::Setting);
+        self.append(title, detail, controls, None, RowStyle::Setting);
     }
 
-    fn append(&mut self, title: &str, detail: &str, controls: Vec<Control>, style: RowStyle) {
+    fn icon_row(&mut self, symbol: &str, title: &str, detail: &str, controls: Vec<Control>) {
+        self.append(title, detail, controls, Some(symbol), RowStyle::Setting);
+    }
+
+    fn heading(&mut self, title: &str, detail: &str) {
+        self.append(title, detail, Vec::new(), None, RowStyle::Heading);
+    }
+
+    fn append(
+        &mut self,
+        title: &str,
+        detail: &str,
+        controls: Vec<Control>,
+        symbol: Option<&str>,
+        style: RowStyle,
+    ) {
         let kind = if matches!(style, RowStyle::Heading) {
             LabelKind::Heading
         } else {
@@ -231,6 +252,30 @@ impl Builder<'_> {
             self.page.view.addSubview(&field);
             field
         });
+        let icon = symbol.and_then(|name| {
+            if !objc2::available!(macos = 11.0) {
+                return None;
+            }
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(name),
+                None,
+            )?;
+            image.setTemplate(true);
+            let view = NSImageView::initWithFrame(NSImageView::alloc(self.mtm()), NSRect::ZERO);
+            view.setImage(Some(&image));
+            view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+            // SAFETY: AppKit font weights are process-lifetime constants.
+            let weight = unsafe { NSFontWeightSemibold };
+            view.setSymbolConfiguration(Some(
+                &NSImageSymbolConfiguration::configurationWithPointSize_weight(12.0, weight),
+            ));
+            if objc2::available!(macos = 10.14) {
+                view.setContentTintColor(Some(&ink(0.80)));
+            }
+            view.setAccessibilityElement(false);
+            self.page.view.addSubview(&view);
+            Some(view)
+        });
         for control in &controls {
             self.page.view.addSubview(&control.view);
         }
@@ -239,6 +284,7 @@ impl Builder<'_> {
             detail,
             controls,
             thumbnail: None,
+            icon,
             style,
         });
     }
@@ -337,99 +383,21 @@ impl Builder<'_> {
         )
     }
 
-    fn connection(&mut self, status: &SetupStatus) {
-        self.migration_confirmation();
-        if let Some(notice) = self.inner.migration_notice.borrow().as_ref() {
-            self.row("Migration result", notice, vec![]);
-        }
-        let bridge = match &status.bridge {
-            BridgeStatus::Unavailable => "Bridge diagnostics unavailable".into(),
-            BridgeStatus::Checking => "Checking connection…".into(),
-            BridgeStatus::Online(detail) => detail_with("Connected", detail),
-            BridgeStatus::Offline(detail) => detail_with("Offline", detail),
-        };
-        self.row(
-            "Bridge",
-            &bridge,
-            vec![self.action(
-                "setup-check-bridge",
-                "Check",
-                "Check bridge connection",
-                || SetupAction::CheckBridge,
-                !matches!(
-                    status.bridge,
-                    BridgeStatus::Unavailable | BridgeStatus::Checking
-                ),
-            )],
-        );
-
-        const IDS: [&str; 4] = [
-            "setup-install-letta",
-            "setup-install-agy",
-            "setup-install-cursor",
-            "setup-install-codex",
-        ];
-        for ((integration, status), id) in Integration::ALL
-            .into_iter()
-            .zip(&status.integrations)
-            .zip(IDS)
-        {
-            let (detail, title, enabled) = match status {
-                IntegrationStatus::Unavailable => {
-                    ("Installer unavailable".into(), "Install", false)
-                }
-                IntegrationStatus::Checking => ("Checking install state…".into(), "Install", false),
-                IntegrationStatus::Installed(path) => {
-                    (detail_with("Installed", path), "Reinstall", true)
-                }
-                IntegrationStatus::Missing(path) => {
-                    (detail_with("Not installed", path), "Install", true)
-                }
-                IntegrationStatus::Installing => ("Installing…".into(), "Installing…", false),
-                IntegrationStatus::Failed(message) => {
-                    (detail_with("Install failed", message), "Retry", true)
-                }
-            };
-            self.row(
-                integration.title(),
-                &detail,
-                vec![self.action(
-                    id,
-                    title,
-                    &format!("{title} {}", integration.title()),
-                    move || SetupAction::Install(integration),
-                    enabled,
-                )],
-            );
-        }
-        if let Some((title, detail)) = &status.guidance {
-            self.row(title, detail, vec![]);
-        }
-        self.row(
-            "Session controls",
-            status
-                .session_controls
-                .as_deref()
-                .unwrap_or("Session controls unavailable"),
-            vec![],
-        );
-        if let Some(notice) = &status.connection_notice {
-            self.row("Connection result", notice, vec![]);
-        }
-        self.heading("Permissions", "");
+    fn permissions(&mut self, status: &SetupStatus) {
         self.permission(Permission::Camera, &status.camera);
         self.permission(Permission::Notifications, &status.notifications);
-        self.migration(&status.migration);
     }
 
     fn permission(&mut self, permission: Permission, status: &PermissionStatus) {
-        let (title, id, hint) = match permission {
+        let (symbol, title, id, hint) = match permission {
             Permission::Camera => (
+                "camera.fill",
                 "Camera",
                 "setup-camera-settings",
                 "Movement uses the camera only after you choose a specific exercise.",
             ),
             Permission::Notifications => (
+                "bell.fill",
                 "Notifications",
                 "setup-notification-settings",
                 "Notifications can deliver Focus completion alerts.",
@@ -445,7 +413,8 @@ impl Builder<'_> {
                 (detail_with("Could not read permission", error), true)
             }
         };
-        self.row(
+        self.icon_row(
+            symbol,
             title,
             &format!("{state}. {hint}"),
             vec![self.action(
@@ -456,81 +425,6 @@ impl Builder<'_> {
                 enabled,
             )],
         );
-    }
-
-    fn migration(&mut self, capability: &MigrationCapability) {
-        self.heading(
-            "Settings migration",
-            "Bring preferences and supported local state over from the legacy desktop app.",
-        );
-        let (detail, enabled) = match capability {
-            MigrationCapability::Unavailable => {
-                ("Legacy export selection unavailable".into(), false)
-            }
-            MigrationCapability::Ready => {
-                ("Choose an export to review before importing.".into(), true)
-            }
-            MigrationCapability::Reading => ("Reading the selected export…".into(), false),
-            MigrationCapability::Failed(error) => {
-                (detail_with("Could not read the export", error), true)
-            }
-        };
-        self.row(
-            "Legacy export",
-            &detail,
-            vec![self.action(
-                "setup-choose-import",
-                "Choose export…",
-                "Choose legacy settings export",
-                || SetupAction::ChooseLegacyImport,
-                self.editable && enabled,
-            )],
-        );
-        let backup = self.inner.backup.borrow();
-        let detail = match &*backup {
-            BackupState::Unchecked => {
-                "Check for the checkpoint created before the first effective import.".into()
-            }
-            BackupState::Missing => "No pre-import backup is available.".into(),
-            BackupState::Available { revision, values } => {
-                format!("Available · revision {revision} · {values} saved values")
-            }
-            BackupState::Failed(error) => detail_with("Could not read the backup", error),
-        };
-        let mut controls = vec![self.button(
-            "setup-check-backup",
-            "Check backup",
-            "Check pre-import backup",
-            self.editable,
-            Inner::inspect_backup,
-        )];
-        if matches!(*backup, BackupState::Available { .. }) {
-            controls.push(self.button(
-                "setup-review-rollback",
-                "Review rollback…",
-                "Review settings rollback",
-                self.editable,
-                Inner::request_rollback,
-            ));
-        }
-        self.row("Pre-import backup", &detail, controls);
-    }
-
-    fn migration_confirmation(&mut self) {
-        let pending = self.inner.confirmation.borrow();
-        match pending.as_ref() {
-            Some(Confirmation::Import { legacy, renderer_issues, .. }) => {
-                let issues = legacy.native_file_issues().len().saturating_add(*renderer_issues);
-                self.confirmation("Confirm legacy import", &format!(
-                    "{} values available · {issues} source issues. Import fills missing settings and keeps existing native choices and explicit resets. The first effective import creates a pre-import checkpoint. Legacy files stay available.",
-                    legacy.values().len(),
-                ), "Import", "setup-confirm-import");
-            }
-            Some(Confirmation::Rollback { backup_revision, .. }) => self.confirmation("Confirm settings rollback", &format!(
-                "Restore pre-import settings (revision {backup_revision})? Later preference edits will be undone. Sessions you explicitly deleted after import stay deleted. You can use this backup once.",
-            ), "Restore backup", "setup-confirm-rollback"),
-            _ => {}
-        }
     }
 
     fn confirmation(&mut self, title: &str, detail: &str, action: &str, id: &'static str) {
@@ -560,7 +454,13 @@ impl Builder<'_> {
                 }
             },
         );
-        self.append(title, detail, vec![cancel, confirm], RowStyle::Confirmation);
+        self.append(
+            title,
+            detail,
+            vec![cancel, confirm],
+            None,
+            RowStyle::Confirmation,
+        );
     }
 
     fn pet(&mut self, settings: &SetupSettings, status: &SetupStatus) {
@@ -663,7 +563,8 @@ impl Builder<'_> {
             }
         }
         let sizes = [PetSize::Small, PetSize::Medium, PetSize::Large];
-        self.row(
+        self.icon_row(
+            "arrow.up.left.and.arrow.down.right",
             "Completion Pet size",
             "Changes only the floating Pet",
             vec![
@@ -679,7 +580,8 @@ impl Builder<'_> {
                 ),
             ],
         );
-        self.row(
+        self.icon_row(
+            "sparkles",
             "Completion Pet",
             if settings.completion_pet {
                 "Show the floating Pet after a Focus session"
@@ -693,16 +595,25 @@ impl Builder<'_> {
                 PreferenceEdit::CompletionPet,
             )],
         );
-        self.row("Offer movement after Focus", "The camera opens only after you choose an exercise. Pose analysis stays on this Mac. The app saves neither video nor audio.", vec![
-            self.edit_check("setup-movement-offer", "Offer movement after Focus", settings.movement_offer, PreferenceEdit::MovementOffer),
-        ]);
-        self.row(
-            "Letta motion mapping",
+        self.icon_row(
+            "figure.walk",
+            "Offer movement after Focus",
+            "The camera opens only after you choose an exercise. Pose analysis stays on this Mac. The app saves neither video nor audio.",
+            vec![self.edit_check(
+                "setup-movement-offer",
+                "Offer movement after Focus",
+                settings.movement_offer,
+                PreferenceEdit::MovementOffer,
+            )],
+        );
+        self.icon_row(
+            "waveform.path",
+            "Pet motion mapping",
             "Choose body motion per state. Status and Signal stay the same.",
             vec![self.button(
                 "setup-reset-motion",
                 "Reset",
-                "Reset Letta motion mapping",
+                "Reset Pet motion mapping",
                 self.editable && settings.motion != MotionMap::default(),
                 |inner| inner.save(PreferenceEdit::ResetPetMotion),
             )],
@@ -727,7 +638,7 @@ impl Builder<'_> {
                     id,
                     &names,
                     selected,
-                    &format!("{name} Letta state motion"),
+                    &format!("{name} Pet state motion"),
                     move |index| {
                         Motion::ALL
                             .get(index)
@@ -841,7 +752,7 @@ impl Builder<'_> {
             }
         };
         controls.push(refresh);
-        self.row("Target display", &detail, controls);
+        self.icon_row("display", "Target display", &detail, controls);
         self.awake(
             AwakeTarget::Display,
             settings.display_awake,
@@ -857,9 +768,9 @@ impl Builder<'_> {
     }
 
     fn awake(&mut self, target: AwakeTarget, mode: AwakeMode, status: &AssertionStatus) {
-        let (name, id) = match target {
-            AwakeTarget::Display => ("display", "setup-display-awake"),
-            AwakeTarget::System => ("system", "setup-system-awake"),
+        let (symbol, name, id) = match target {
+            AwakeTarget::Display => ("cup.and.saucer.fill", "display", "setup-display-awake"),
+            AwakeTarget::System => ("bolt.fill", "system", "setup-system-awake"),
         };
         let title = format!("Keep {name} awake");
         let state = match status {
@@ -881,7 +792,8 @@ impl Builder<'_> {
             .iter()
             .position(|&item| item == mode)
             .unwrap();
-        self.row(
+        self.icon_row(
+            symbol,
             &title,
             &format!("{state} · {policy}"),
             vec![self.edit_segments(
@@ -965,9 +877,14 @@ impl Builder<'_> {
         } else {
             "Off · one-shot sleep disarmed".into()
         };
-        self.row(&format!("Sleep below {}%", preference.threshold_percent), &format!(
-            "{detail}. 1–100% · Edit while Off. Enter or leave the field to save. Arming can sleep immediately if the battery is already below the threshold. Save your work first.",
-        ), vec![threshold, armed]);
+        self.icon_row(
+            "battery.25percent",
+            &format!("Sleep below {}%", preference.threshold_percent),
+            &format!(
+                "{detail}. 1–100% · Edit while Off. Enter or leave the field to save. Arming can sleep immediately if the battery is already below the threshold. Save your work first.",
+            ),
+            vec![threshold, armed],
+        );
         if let Some(notice) = self.inner.battery_notice.borrow().as_ref() {
             self.row("Low-battery sleep", notice, vec![]);
         }
@@ -1015,7 +932,8 @@ impl Builder<'_> {
                 true,
             ),
         };
-        self.row(
+        self.icon_row(
+            "laptopcomputer",
             "Keep awake with lid closed",
             &detail,
             vec![self.button(

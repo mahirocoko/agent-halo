@@ -43,7 +43,7 @@ pub(crate) struct Shell {
     weak: Weak<Self>,
     preference: RefCell<Option<DisplayPreference>>,
     fallback: Cell<bool>,
-    boards: RefCell<[Board; 6]>,
+    boards: RefCell<[Board; 5]>,
     ambient: RefCell<Option<Ambient>>,
     pet_action: OnceCell<PetAction>,
     keyboard_requested: Cell<bool>,
@@ -53,8 +53,6 @@ pub(crate) struct Shell {
     transition_timer: RefCell<Option<Retained<NSTimer>>>,
     reveal: Cell<f64>,
     setup_origin: Cell<Surface>,
-    session_rows: Cell<usize>,
-    session_detail: Cell<bool>,
 }
 
 impl Shell {
@@ -112,7 +110,7 @@ impl Shell {
                 notch,
                 view,
                 prototype,
-                surface: Cell::new(Surface::Sessions),
+                surface: Cell::new(Surface::Focus),
                 expanded: Cell::new(false),
                 display: RefCell::default(),
                 forced_pointer: smoke.then(Cell::default),
@@ -128,9 +126,7 @@ impl Shell {
                 hover_timer: RefCell::default(),
                 transition_timer: RefCell::default(),
                 reveal: Cell::new(0.0),
-                setup_origin: Cell::new(Surface::Sessions),
-                session_rows: Cell::new(0),
-                session_detail: Cell::new(false),
+                setup_origin: Cell::new(Surface::Focus),
             }
         })
     }
@@ -182,15 +178,6 @@ impl Shell {
     }
 
     pub(crate) fn set_board(&self, surface: Surface, board: Board) {
-        if surface == Surface::Sessions && self.forced_pointer.is_some() {
-            self.session_rows.set(
-                board
-                    .sections
-                    .iter()
-                    .map(|section| section.rows.len())
-                    .sum(),
-            );
-        }
         self.boards.borrow_mut()[route_index(surface)] = board;
         if self.surface.get() == surface {
             self.sync_board();
@@ -204,25 +191,6 @@ impl Shell {
         if width_changed && !self.expanded.get() {
             self.transition(false);
         }
-    }
-
-    pub(crate) fn set_session_layout(&self, rows: usize, detail: bool) {
-        let previous = Surface::Sessions.height(
-            self.session_rows.replace(rows),
-            self.session_detail.replace(detail),
-        );
-        if self.expanded.get()
-            && self.surface.get() == Surface::Sessions
-            && previous != Surface::Sessions.height(rows, detail)
-        {
-            // The native Sessions view has already swapped its content. Resize
-            // in the same event turn so AppKit never paints it at the old height.
-            self.transition(false);
-        }
-    }
-
-    pub(crate) fn set_session_selection(&self, detail: bool) {
-        self.set_session_layout(self.session_rows.get(), detail);
     }
 
     fn sync_board(&self) {
@@ -380,7 +348,7 @@ impl Shell {
                 Surface::WIDTH.min((display.frame.size.width - 24.0).max(display.notch_width)),
                 self.surface
                     .get()
-                    .height(self.session_rows.get(), self.session_detail.get())
+                    .height()
                     .min(display.frame.size.height)
                     .min(display.visible_frame.size.height + display.notch_height),
             )
@@ -613,7 +581,6 @@ fn route_index(surface: Surface) -> usize {
 
 fn disconnected_board(surface: Surface) -> Board {
     let summary = match surface {
-        Surface::Sessions => "Session data is disconnected.",
         Surface::Focus => "Focus tools are disconnected.",
         Surface::Usage => "Provider usage is disconnected.",
         Surface::Runtime => "Process metrics are disconnected.",
