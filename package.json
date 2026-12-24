@@ -1,6 +1,6 @@
 {
   "name": "agent-halo",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Native Rust macOS AppKit companion for official AI coding agents (Codex, Antigravity, Claude Code, Cursor).",
   "type": "module",

@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "halo-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "halo-companion",
@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "halo-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -491,7 +491,7 @@ dependencies = [
 
 [[package]]
 name = "halo-ui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "halo-design",

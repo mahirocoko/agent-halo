@@ -64,6 +64,7 @@ pub(crate) struct Shell {
     reveal: Cell<f64>,
     from_surface: Cell<Option<Surface>>,
     setup_origin: Cell<Surface>,
+    power_appearance_refreshes: Cell<u64>,
 }
 
 impl Drop for Shell {
@@ -148,6 +149,7 @@ impl Shell {
                 reveal: Cell::new(0.0),
                 from_surface: Cell::new(None),
                 setup_origin: Cell::new(Surface::Usage),
+                power_appearance_refreshes: Cell::new(0),
             }
         })
     }
@@ -223,7 +225,14 @@ impl Shell {
     }
 
     pub(crate) fn refresh_power_appearance(&self) {
+        debug_assert!(MainThreadMarker::new().is_some());
+        self.power_appearance_refreshes
+            .set(self.power_appearance_refreshes.get() + 1);
         self.view.refresh_power_appearance();
+    }
+
+    pub(crate) fn power_appearance_refreshes(&self) -> u64 {
+        self.power_appearance_refreshes.get()
     }
 
     pub(crate) fn set_file_tray_enabled(&self, enabled: bool) {

@@ -39,6 +39,7 @@ struct Probe {
     options: Options,
     initial_layout: [f64; 3],
     escape_checked: Cell<bool>,
+    power_refreshes_before_bg: Cell<u64>,
 }
 
 pub(crate) fn start(
@@ -60,6 +61,7 @@ pub(crate) fn start(
         tray,
         options,
         escape_checked: Cell::new(false),
+        power_refreshes_before_bg: Cell::new(0),
     };
     let phase = Cell::new(0);
     let start = Instant::now();
@@ -113,6 +115,7 @@ impl Probe {
             options,
             initial_layout,
             escape_checked,
+            power_refreshes_before_bg,
         } = self;
         let mtm = shell.view.view().mtm();
         let captures = options.capture_directory.as_deref();
@@ -131,15 +134,34 @@ impl Probe {
                     return Err("passive notch launch took focus or did not show".into());
                 }
                 capture(shell.view.view(), captures, "01-collapsed")?;
+                power_refreshes_before_bg.set(shell.power_appearance_refreshes());
+                post_power_state_from_background_thread()?;
                 let menu = tray.menu(mtm).ok_or("missing native tray menu")?;
                 menu.performActionForItemAtIndex(0);
             }
             1 if settled() => {
                 mounted(shell, Surface::Usage)?;
+                if shell.power_appearance_refreshes() <= power_refreshes_before_bg.get() {
+                    return Err(
+                        "background power-state notification did not refresh collapsed shell on main thread"
+                            .into(),
+                    );
+                }
+                power_refreshes_before_bg.set(shell.power_appearance_refreshes());
+                post_power_state_from_background_thread()?;
                 println!("Default launch opened on Usage");
                 shell.handle(Action::Select(Surface::Focus));
             }
             2 if settled() => {
+                if shell.power_appearance_refreshes() <= power_refreshes_before_bg.get() {
+                    return Err(
+                        "background power-state notification did not refresh expanded shell on main thread"
+                            .into(),
+                    );
+                }
+                println!(
+                    "Background power-state notifications refreshed shell appearance on the main thread"
+                );
                 let root = mounted(shell, Surface::Focus)?;
                 if initial_layout
                     .iter()
@@ -449,4 +471,29 @@ fn find_button(view: &NSView, predicate: impl Fn(&NSButton) -> bool) -> Option<R
 fn click(button: &NSButton) {
     // SAFETY: Every control was discovered in the mounted AppKit tree, with its original owner/target.
     unsafe { button.performClick(None) };
+}
+
+fn post_power_state_from_background_thread() -> Result<(), String> {
+    // Do not join synchronously on the main thread: other framework observers for
+    // `NSProcessInfoPowerStateDidChangeNotification` may enqueue work onto the main queue and
+    // wait for it inside `_CFXNotificationPost`.
+    std::thread::Builder::new()
+        .name("halo-smoke-bg-power".into())
+        .spawn(|| {
+            // SAFETY: Process-lifetime Foundation notification constant; NSNotificationCenter is
+            // thread-safe for posting notifications from background threads.
+            unsafe extern "C" {
+                static NSProcessInfoPowerStateDidChangeNotification:
+                    &'static objc2_foundation::NSString;
+            }
+            unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter()
+                    .postNotificationName_object(
+                        NSProcessInfoPowerStateDidChangeNotification,
+                        None,
+                    );
+            }
+        })
+        .map(|_| ())
+        .map_err(|error| format!("failed to spawn background power-state thread: {error}"))
 }

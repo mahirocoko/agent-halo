@@ -3650,9 +3650,39 @@ struct AntigravityCliOutput {
     stderr: Vec<u8>,
 }
 
+const AGY_CLI_STRIPPED_ENV_VARS: [&str; 13] = [
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "AGY_ACP_FORCE_FILE_STORAGE",
+    "GEMINI_HOME",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "ANTIGRAVITY_AGENT",
+    "ANTIGRAVITY_AGENTAPI_EXE",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_LS_VERSION",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_ROOT_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "ANTIGRAVITY_SOURCE_METADATA",
+];
+
 fn build_antigravity_cli_command(args: &[&str], path: &str, home: &Path) -> Command {
     let mut command = Command::new("agy");
     command.args(args).env("PATH", path).current_dir(home);
+    for key in AGY_CLI_STRIPPED_ENV_VARS {
+        command.env_remove(key);
+    }
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str() {
+            if name.starts_with("AGY_")
+                || name.starts_with("ANTIGRAVITY_")
+                || name.starts_with("T3_")
+                || name.starts_with("T3CODE_")
+            {
+                command.env_remove(&key);
+            }
+        }
+    }
     command
 }
 

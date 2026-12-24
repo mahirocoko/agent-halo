@@ -958,3 +958,24 @@ fn cursor_cache_publication_requires_a_successful_direct_period_read() {
     assert_eq!(result, direct_usage);
     assert_eq!(published.get(), 1);
 }
+
+#[test]
+fn antigravity_cli_command_strips_host_acp_session_env_overrides() {
+    use std::ffi::OsStr;
+
+    let command =
+        build_antigravity_cli_command(&["usage", "--json"], "/tmp/bin", Path::new("/tmp/home"));
+    let envs: BTreeMap<_, _> = command.get_envs().collect();
+
+    assert_eq!(
+        envs.get(OsStr::new("PATH")),
+        Some(&Some(OsStr::new("/tmp/bin")))
+    );
+    for key in AGY_CLI_STRIPPED_ENV_VARS {
+        assert_eq!(
+            envs.get(OsStr::new(key)),
+            Some(&None),
+            "expected {key} to be explicitly removed from child environment"
+        );
+    }
+}

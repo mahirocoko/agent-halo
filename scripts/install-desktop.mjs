@@ -107,7 +107,20 @@ spawnSync(
   { stdio: "ignore" },
 );
 spawnSync("mdimport", [installPath], { stdio: "ignore" });
-const open = spawnSync("open", ["-g", installPath], { stdio: "inherit" });
+const cleanLaunchEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) =>
+      !key.startsWith("AGY_") &&
+      !key.startsWith("ANTIGRAVITY_") &&
+      !key.startsWith("T3_") &&
+      !key.startsWith("T3CODE_") &&
+      key !== "GEMINI_HOME",
+  ),
+);
+const open = spawnSync("open", ["-g", installPath], {
+  env: cleanLaunchEnv,
+  stdio: "inherit",
+});
 if (open.status !== 0) {
   process.exit(open.status ?? 1);
 }

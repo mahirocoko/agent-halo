@@ -6,16 +6,19 @@ mod smoke;
 mod system_product;
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::ffi::c_void;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use halo_platform::{Display, DisplayPreference};
 use halo_ui::{Action, Ambient, Board, PetPurpose, Surface};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{
-    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, extern_methods,
+    msg_send, sel,
 };
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
@@ -31,6 +34,63 @@ use product::Product;
 use shell::Shell;
 
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../../../resources/tray-icon.png");
+
+thread_local! {
+    static ACTIVE_SHELL: RefCell<Option<Weak<Shell>>> = const { RefCell::new(None) };
+}
+
+static POWER_APPEARANCE_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn schedule_power_appearance_refresh() {
+    if POWER_APPEARANCE_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+    extern "C" fn drain(_context: *mut c_void) {
+        POWER_APPEARANCE_PENDING.store(false, Ordering::Release);
+        let shell = ACTIVE_SHELL.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
+        if let Some(shell) = shell {
+            shell.refresh_power_appearance();
+        }
+    }
+    // SAFETY: `_dispatch_main_q` is libSystem's static main queue; `drain` takes no owned pointer.
+    unsafe {
+        dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), drain);
+    }
+}
+
+define_class!(
+    // SAFETY: Stateless AnyThread NSObject subclass with no ivars. Foundation posts
+    // `NSProcessInfoPowerStateDidChangeNotification` on a background GCD queue; this handler
+    // only flips an atomic flag and enqueues a main-queue drain via `dispatch_async_f`.
+    #[unsafe(super(NSObject))]
+    #[name = "AgentHaloPowerObserver"]
+    struct PowerObserver;
+
+    impl PowerObserver {
+        #[unsafe(method(haloPowerAppearanceChanged:))]
+        fn power_appearance_changed(&self, _notification: &NSNotification) {
+            schedule_power_appearance_refresh();
+        }
+    }
+);
+
+impl PowerObserver {
+    extern_methods!(
+        #[unsafe(method(new))]
+        fn new() -> Retained<Self>;
+    );
+}
 
 /// Main-thread projection handle. It stops targeting the shell after the AppKit run loop exits.
 #[derive(Clone)]
@@ -84,6 +144,7 @@ enum Mode {
 struct DelegateState {
     ready: RefCell<Option<Ready>>,
     shell: OnceCell<Rc<Shell>>,
+    power_observer: OnceCell<Retained<PowerObserver>>,
     tray: OnceCell<Retained<NSStatusItem>>,
     mode: Mode,
     product: OnceCell<Rc<Product>>,
@@ -178,13 +239,6 @@ define_class!(
             }
         }
 
-        #[unsafe(method(haloPowerAppearanceChanged:))]
-        fn power_appearance_changed(&self, _notification: &NSNotification) {
-            if let Some(shell) = self.ivars().shell.get() {
-                shell.refresh_power_appearance();
-            }
-        }
-
         #[unsafe(method(stayAwakeHour:))]
         fn stay_awake_hour(&self, _sender: &AnyObject) {
             if let Some(product) = self.ivars().product.get() {
@@ -228,8 +282,13 @@ impl Delegate {
         let shell_smoke = matches!(state.mode, Mode::ShellSmoke(_));
         let shell = Shell::new(mtm, !matches!(state.mode, Mode::Production), shell_smoke);
         let tray = self.create_tray();
-        self.observe_display_changes();
+        let power_observer = PowerObserver::new();
+        ACTIVE_SHELL.with(|slot| {
+            slot.replace(Some(Rc::downgrade(&shell)));
+        });
+        self.observe_display_changes(&power_observer);
         state.shell.set(shell.clone()).ok();
+        state.power_observer.set(power_observer).ok();
         state.tray.set(tray.clone()).ok();
 
         let before = smoke::foreground();
@@ -364,9 +423,11 @@ impl Delegate {
         }
     }
 
-    fn observe_display_changes(&self) {
+    fn observe_display_changes(&self, power_observer: &PowerObserver) {
         // SAFETY: Notification names are process-lifetime constants exported by Foundation/AppKit,
         // and all selectors below match the single-NSNotification observer signature.
+        // Power/accessibility appearance notifications are routed to the stateless `AnyThread`
+        // `PowerObserver` so background GCD posts never touch `MainThreadOnly` state.
         unsafe extern "C" {
             static NSProcessInfoPowerStateDidChangeNotification:
                 &'static objc2_foundation::NSString;
@@ -381,7 +442,7 @@ impl Delegate {
                 None,
             );
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
-                self,
+                power_observer,
                 sel!(haloPowerAppearanceChanged:),
                 Some(NSProcessInfoPowerStateDidChangeNotification),
                 None,
@@ -397,7 +458,7 @@ impl Delegate {
             NSWorkspace::sharedWorkspace()
                 .notificationCenter()
                 .addObserver_selector_name_object(
-                    self,
+                    power_observer,
                     sel!(haloPowerAppearanceChanged:),
                     Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
                     None,
@@ -406,18 +467,27 @@ impl Delegate {
     }
 
     fn cleanup(&self) {
-        if let Some(tray) = self.ivars().tray.get() {
-            NSStatusBar::systemStatusBar().removeStatusItem(tray);
-        }
-        if let Some(shell) = self.ivars().shell.get() {
-            shell.cleanup();
-        }
-        // SAFETY: Remove the registered selectors before releasing their receiver.
+        // SAFETY: Remove registered selectors before clearing ACTIVE_SHELL or releasing receivers.
         unsafe {
             NSNotificationCenter::defaultCenter().removeObserver(self);
             NSWorkspace::sharedWorkspace()
                 .notificationCenter()
                 .removeObserver(self);
+            if let Some(power_observer) = self.ivars().power_observer.get() {
+                NSNotificationCenter::defaultCenter().removeObserver(power_observer);
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .removeObserver(power_observer);
+            }
+        }
+        ACTIVE_SHELL.with(|slot| {
+            slot.replace(None);
+        });
+        if let Some(tray) = self.ivars().tray.get() {
+            NSStatusBar::systemStatusBar().removeStatusItem(tray);
+        }
+        if let Some(shell) = self.ivars().shell.get() {
+            shell.cleanup();
         }
     }
 }
@@ -519,6 +589,7 @@ fn launch(ready: Option<Ready>, mode: Mode) -> Result<(), String> {
         DelegateState {
             ready: RefCell::new(ready),
             shell: OnceCell::new(),
+            power_observer: OnceCell::new(),
             tray: OnceCell::new(),
             mode,
             product: OnceCell::new(),
