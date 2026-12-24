@@ -573,3 +573,30 @@ fn concurrent_writers_cannot_both_commit_at_the_same_revision() {
     );
     assert_eq!(Store::open(path).unwrap().snapshot().unwrap().revision, 1);
 }
+
+#[test]
+fn file_tray_enabled_accepts_only_booleans_and_persists() {
+    use SettingKey::FileTrayEnabled;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("native");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(FileTrayEnabled.as_str(), "agent-halo.file-tray-enabled");
+    assert!(
+        store
+            .apply(0, [(FileTrayEnabled, Some(json!(true)))].into())
+            .is_ok()
+    );
+    assert!(
+        store
+            .apply(1, [(FileTrayEnabled, Some(json!("yes")))].into())
+            .is_err()
+    );
+    assert!(
+        store
+            .apply(1, [(FileTrayEnabled, Some(json!(1)))].into())
+            .is_err()
+    );
+    drop(store);
+    let reopened = Store::open(path).unwrap().snapshot().unwrap();
+    assert_eq!(reopened.values[&FileTrayEnabled], json!(true));
+}

@@ -1,9 +1,57 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
+
+thread_local! {
+    static WAKE_TIMERS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+}
+
+static JOB_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn schedule_job_wake() {
+    if JOB_WAKE_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+    extern "C" fn wake(_context: *mut c_void) {
+        JOB_WAKE_PENDING.store(false, Ordering::Release);
+        let targets: Vec<Rc<Inner>> = WAKE_TIMERS.with(|list| {
+            let mut list = list.borrow_mut();
+            let mut alive = Vec::with_capacity(list.len());
+            list.retain(|weak| {
+                if let Some(rc) = weak.upgrade() {
+                    alive.push(rc);
+                    true
+                } else {
+                    false
+                }
+            });
+            alive
+        });
+        for controller in targets {
+            controller.tick();
+        }
+    }
+    // SAFETY: `_dispatch_main_q` is libSystem's static main queue; `wake` uses no owned pointer.
+    unsafe {
+        dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), wake);
+    }
+}
 
 use halo_system::local_services::{
     LocalService, LocalServiceControlMode, LocalServiceControlRequest, LocalServiceControlResult,
@@ -27,6 +75,7 @@ use crate::{monitor, usage_view};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
 const FORCE_WINDOW: Duration = Duration::from_secs(15);
+const AI_STATS_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
 const RUNTIME_LIMIT: usize = 64;
 const START_TOLERANCE_MS: u64 = 2_000;
 const BACKGROUND_FAILED: &str = "Background worker unavailable";
@@ -58,8 +107,9 @@ define_class!(
         fn fire(&self, timer: &NSTimer) {
             if let Some(controller) = self.ivars().upgrade() {
                 controller.tick();
-                let date = controller.next_tick_date();
+                let (date, tolerance) = controller.next_tick_schedule();
                 timer.setFireDate(&date);
+                timer.setTolerance(tolerance);
             }
         }
     }
@@ -113,13 +163,15 @@ impl SystemPanels {
         let target: Retained<TimerTarget> = unsafe { msg_send![super(target), init] };
         let timer = unsafe {
             NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
-                0.1,
+                0.25,
                 &target,
                 sel!(tick:),
                 None,
                 true,
             )
         };
+        timer.setTolerance(0.05);
+        WAKE_TIMERS.with(|list| list.borrow_mut().push(Rc::downgrade(&inner)));
         Self { inner, timer }
     }
 
@@ -294,6 +346,7 @@ impl<T: Send + 'static> Job<T> {
             .spawn(move || {
                 let output = task();
                 let _ = send.send(output);
+                schedule_job_wake();
             });
         Self(receive)
     }
@@ -328,6 +381,21 @@ impl ListenerKey {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum UsageViewMode {
+    #[default]
+    Quota,
+    Receipt,
+}
+
+fn stats_range_index(range: halo_system::ai_stats::StatsRange) -> usize {
+    match range {
+        halo_system::ai_stats::StatsRange::Today => 0,
+        halo_system::ai_stats::StatsRange::Week => 1,
+        halo_system::ai_stats::StatsRange::AllTime => 2,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Control {
     Stop,
@@ -359,6 +427,13 @@ pub(crate) struct State {
     pub(crate) usage: [UsageCard; 4],
     usage_jobs: [Option<Job<Result<UsageSnapshot, String>>>; 4],
     pub(crate) usage_settings_open: bool,
+    pub(crate) usage_detail_slot: Option<usize>,
+    pub(crate) usage_view_mode: UsageViewMode,
+    pub(crate) stats_range: halo_system::ai_stats::StatsRange,
+    pub(crate) ai_stats: Option<halo_system::ai_stats::LocalAiStats>,
+    pub(crate) ai_stats_fetched_at: Option<Instant>,
+    ai_stats_cache: [Option<(halo_system::ai_stats::LocalAiStats, Instant)>; 3],
+    ai_stats_job: Option<Job<halo_system::ai_stats::LocalAiStats>>,
     pub(crate) usage_daily_open: [bool; 4],
     pub(crate) usage_notice: Option<String>,
     next_due: [Option<Instant>; 3],
@@ -374,6 +449,9 @@ pub(crate) struct State {
 impl State {
     pub(crate) fn runtime_loading(&self) -> bool {
         self.runtime_job.is_some()
+    }
+    pub(crate) fn ai_stats_loading(&self) -> bool {
+        self.ai_stats_job.is_some()
     }
     pub(crate) fn services_loading(&self) -> bool {
         self.inventory.is_some() || self.http.is_some()
@@ -427,6 +505,10 @@ fn due(deadline: Option<Instant>, now: Instant) -> bool {
 
 impl Inner {
     fn root(&self, panel: Panel) -> &Canvas {
+        &self.roots[panel.index()]
+    }
+
+    pub(crate) fn root_view(&self, panel: Panel) -> &NSView {
         &self.roots[panel.index()]
     }
 
@@ -616,26 +698,30 @@ impl Inner {
         }
     }
 
-    fn next_tick_date(&self) -> Retained<NSDate> {
+    fn next_tick_schedule(&self) -> (Retained<NSDate>, f64) {
         let state = self.data.borrow();
         let pending = state.runtime_job.is_some()
             || state.services_loading()
             || state.service_busy()
             || state.open.is_some()
+            || state.ai_stats_job.is_some()
             || state.usage.iter().any(|card| card.loading);
         if pending {
-            NSDate::dateWithTimeIntervalSinceNow(0.1)
+            (NSDate::dateWithTimeIntervalSinceNow(0.5), 0.1)
         } else if self.active.get().is_some() {
-            NSDate::dateWithTimeIntervalSinceNow(0.35)
+            (NSDate::dateWithTimeIntervalSinceNow(1.0), 0.25)
         } else if self.usage_polling.get() {
-            let remaining = state.next_due[Panel::Usage.index()].map_or(0.1, |deadline| {
+            let remaining = state.next_due[Panel::Usage.index()].map_or(0.5, |deadline| {
                 deadline
                     .saturating_duration_since(Instant::now())
                     .as_secs_f64()
             });
-            NSDate::dateWithTimeIntervalSinceNow(remaining.max(0.1))
+            (
+                NSDate::dateWithTimeIntervalSinceNow(remaining.max(0.5)),
+                5.0,
+            )
         } else {
-            NSDate::distantFuture()
+            (NSDate::distantFuture(), 0.0)
         }
     }
 
@@ -757,6 +843,17 @@ impl Inner {
             redraw[1] = true;
         }
 
+        if let Some(result) = take(&mut state.ai_stats_job) {
+            redraw[Panel::Usage.index()] = true;
+            if let Ok(stats) = result {
+                let idx = stats_range_index(stats.range);
+                state.ai_stats_cache[idx] = Some((stats.clone(), now));
+                if stats.range == state.stats_range {
+                    state.ai_stats = Some(stats);
+                    state.ai_stats_fetched_at = Some(now);
+                }
+            }
+        }
         for (slot, provider) in USAGE_PROVIDERS.into_iter().enumerate() {
             if let Some(result) = take(&mut state.usage_jobs[slot]) {
                 redraw[2] = true;
@@ -1060,6 +1157,36 @@ impl Inner {
         }
         let backend = self.backend.clone();
         state.open = Some((panel, Job::spawn(move || backend.open(&url))));
+    }
+
+    pub(crate) fn request_ai_stats(
+        self: &Rc<Self>,
+        range: halo_system::ai_stats::StatsRange,
+        force: bool,
+    ) {
+        let mut state = self.data.borrow_mut();
+        let range_changed = state.stats_range != range;
+        state.stats_range = range;
+        let idx = stats_range_index(range);
+        if !force
+            && let Some((cached, fetched_at)) = state.ai_stats_cache[idx].clone()
+            && fetched_at.elapsed() < AI_STATS_CACHE_TTL
+        {
+            state.ai_stats = Some(cached);
+            state.ai_stats_fetched_at = Some(fetched_at);
+            return;
+        }
+        if range_changed {
+            state.ai_stats = state.ai_stats_cache[idx]
+                .as_ref()
+                .map(|(cached, _)| cached.clone());
+            state.ai_stats_fetched_at = state.ai_stats_cache[idx].as_ref().map(|(_, at)| *at);
+        }
+        if !force && !range_changed && state.ai_stats_job.is_some() {
+            return;
+        }
+        let backend = self.backend.clone();
+        state.ai_stats_job = Some(Job::spawn(move || backend.ai_stats(range)));
     }
 
     pub(crate) fn preferences_changed(

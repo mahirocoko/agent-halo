@@ -18,8 +18,7 @@ use crate::chrome::{ErrorNotice, PhaseBadge, StatusBadge};
 use crate::native::{
     ButtonTone, Callback, Canvas, Card, DANGER, INK, LAVENDER, MINT, MUTED, aligned_label, button,
     caption, clock, color, destructive, fit_clock_max, label, note, place_note, primary,
-    primary_tinted, rect, scroll_to, separator, set_button_icon_mode, set_button_leading_symbol,
-    set_button_tint, value,
+    primary_tinted, rect, scroll_to, separator, set_button_icon, set_button_tint, value,
 };
 
 pub(crate) type SettingsRelayout = Rc<dyn Fn(Option<&NSView>)>;
@@ -340,6 +339,7 @@ impl Settings {
 pub(crate) struct PomodoroCard {
     pub(crate) card: Card,
     phase: PhaseBadge,
+    status_host: Retained<Canvas>,
     status: StatusBadge,
     countdown: Retained<NSTextField>,
     next: Retained<NSTextField>,
@@ -349,7 +349,6 @@ pub(crate) struct PomodoroCard {
     restart: Retained<NSButton>,
     skip: Retained<NSButton>,
     reset: Retained<NSButton>,
-    cycle: Retained<NSTextField>,
     divider: Retained<Canvas>,
     dots: [Retained<Canvas>; 12],
     cycle_total: Retained<NSTextField>,
@@ -382,11 +381,61 @@ impl PomodoroCard {
                 progress.setAccessibilityMaxValue(Some(&NSNumber::new_u32(100)));
             }
             progress.setAccessibilityElement(true);
+            progress.setToolTip(Some(&NSString::from_str(
+                "Drag or scroll to adjust phase duration",
+            )));
+            progress.set_scrub_callbacks(
+                Rc::new({
+                    let owner = owner.clone();
+                    move |minutes| {
+                        if let Some(owner) = owner.upgrade() {
+                            value(&owner.countdown, &format!("{minutes:02}:00"));
+                            let max_font = if owner.restart.isHidden() { 28.0 } else { 26.0 };
+                            fit_clock_max(
+                                &owner.countdown,
+                                owner.countdown.frame().size.width,
+                                max_font,
+                            );
+                        }
+                    }
+                }),
+                Rc::new({
+                    let owner = owner.clone();
+                    move |minutes| {
+                        if let Some(owner) = owner.upgrade() {
+                            let current = owner.committed.get();
+                            let updated = match owner.phase_id.get() {
+                                PomodoroPhase::Focus => PomodoroSettings {
+                                    focus_minutes: minutes,
+                                    ..current
+                                },
+                                PomodoroPhase::ShortBreak => PomodoroSettings {
+                                    short_break_minutes: minutes,
+                                    ..current
+                                },
+                                PomodoroPhase::LongBreak => PomodoroSettings {
+                                    long_break_minutes: minutes,
+                                    ..current
+                                },
+                            };
+                            if updated != current {
+                                owner.committed.set(updated);
+                                (owner.action)(FocusIntent::Timer(
+                                    FocusAction::SetPomodoroSettings(updated),
+                                ));
+                            }
+                        }
+                    }
+                }),
+            );
             parent.addSubview(&progress);
             let countdown = clock(parent, "focus-pomodoro-countdown");
             countdown.setTextColor(Some(&color(LAVENDER, 1.0)));
-            let status = StatusBadge::new(parent, "focus-pomodoro-status");
-            let next = label(parent, "", 10.0, false, MUTED);
+            let status_host = Canvas::new(mtm, None, 0.0);
+            status_host.setHidden(true);
+            parent.addSubview(&status_host);
+            let status = StatusBadge::new(&status_host, "focus-pomodoro-status");
+            let next = label(parent, "", 10.5, false, MUTED);
             next.setAlignment(NSTextAlignment::Center);
             let start = button(parent, "focus-pomodoro-start", "Start", {
                 let owner = owner.clone();
@@ -413,9 +462,12 @@ impl PomodoroCard {
                 "Restart",
                 FocusAction::RestartPhase,
             );
-            restart.setAccessibilityLabel(Some(&NSString::from_str("Restart phase")));
+            set_button_icon(&restart, "arrow.counterclockwise", "gobackward", 12.5);
+            caption(&restart, "Restart", "Restart phase");
+            restart.setHidden(true);
             let skip = timer_button("focus-pomodoro-skip", "Skip", FocusAction::SkipPhase);
-            skip.setAccessibilityLabel(Some(&NSString::from_str("Skip phase")));
+            set_button_icon(&skip, "forward.end.fill", "forward.fill", 11.5);
+            caption(&skip, "Skip", "Skip phase");
             let reset = button(parent, "focus-pomodoro-reset", "Reset progress", {
                 let owner = owner.clone();
                 move || {
@@ -428,7 +480,7 @@ impl PomodoroCard {
                     }
                 }
             });
-            let cycle = label(parent, "Focus cycle", 10.5, true, INK);
+            reset.setHidden(true);
             let divider = separator(parent);
             let dots = std::array::from_fn(|_| {
                 let dot = Canvas::dot(mtm, LAVENDER);
@@ -436,7 +488,7 @@ impl PomodoroCard {
                 parent.addSubview(&dot);
                 dot
             });
-            let cycle_total = aligned_label(parent, 10.0, true);
+            let cycle_total = aligned_label(parent, 10.5, true);
             let settings_toggle = button(parent, "focus-settings-toggle", "Settings", {
                 let owner = owner.clone();
                 move || {
@@ -445,7 +497,12 @@ impl PomodoroCard {
                     }
                 }
             });
-            set_button_leading_symbol(&settings_toggle, "gearshape.fill", "slider.horizontal.3");
+            set_button_icon(
+                &settings_toggle,
+                "gearshape.fill",
+                "slider.horizontal.3",
+                12.0,
+            );
             caption(&settings_toggle, "Settings", "Timer settings");
             settings_toggle.setAccessibilityExpanded(false);
             let settings = Settings::new(parent, owner);
@@ -456,6 +513,7 @@ impl PomodoroCard {
             Self {
                 card,
                 phase,
+                status_host,
                 status,
                 countdown,
                 next,
@@ -465,7 +523,6 @@ impl PomodoroCard {
                 restart,
                 skip,
                 reset,
-                cycle,
                 divider,
                 dots,
                 cycle_total,
@@ -496,6 +553,7 @@ impl PomodoroCard {
                 }
             }
         }
+        let was_hidden = self.settings.panel.isHidden();
         self.settings.panel.setHidden(!open);
         self.settings_toggle.setAccessibilityExpanded(open);
         if !open {
@@ -513,6 +571,9 @@ impl PomodoroCard {
         );
         let first_input: &NSView = &self.settings.fields[0].input;
         (self.relayout)(open.then_some(first_input));
+        if was_hidden && open {
+            halo_design::motion::animate_layer_reveal(&self.settings.panel, -4.0, 0.14);
+        }
     }
 
     fn arm_reset(&self, armed: bool) {
@@ -575,15 +636,54 @@ impl PomodoroCard {
             .map(|entry| format!("{} complete", entry.completed_phase.label()));
         caption(&self.start, start_label, start_label);
         self.start.setEnabled(true);
+        let restart_hidden_changed = self.restart.isHidden() != fresh;
         self.restart.setEnabled(!fresh);
+        self.restart.setHidden(fresh);
         self.skip.setEnabled(true);
+        let reset_hidden_changed = self.reset.isHidden() != !reset_available;
         self.reset.setEnabled(reset_available);
+        self.reset.setHidden(!reset_available);
         self.settings_toggle.setEnabled(true);
         let phase_changed_badge = self.phase.update(timer.phase, timer.status);
         let badge_changed = self.status.update(timer.status, completion.as_deref());
-        let countdown = timer.countdown_at(now);
-        value(&self.countdown, &countdown);
-        fit_clock_max(&self.countdown, self.countdown.frame().size.width, 34.0);
+        let hide_status = timer.status == TimerStatus::Idle && completion.is_none();
+        let status_hidden_changed = self.status_host.isHidden() != hide_status;
+        self.status_host.setHidden(hide_status);
+        let hide_dial = !hide_status;
+        let dial_hidden_changed = self.progress.isHidden() != hide_dial;
+        self.progress.setHidden(hide_dial);
+        if dial_hidden_changed {
+            let target: &NSView = if hide_dial {
+                &self.status_host
+            } else {
+                &self.progress
+            };
+            halo_design::motion::animate_layer_reveal(target, -3.0, 0.14);
+        }
+
+        let (min_minutes, max_minutes) = match timer.phase {
+            PomodoroPhase::Focus | PomodoroPhase::LongBreak => (1_u16, 120_u16),
+            PomodoroPhase::ShortBreak => (1_u16, 60_u16),
+        };
+        let active_minutes = if timer.status == TimerStatus::Idle {
+            (timer.phase_duration_ms as f64 / 60_000.0)
+                .clamp(f64::from(min_minutes), f64::from(max_minutes))
+        } else {
+            (timer.remaining_at(now) as f64 / 60_000.0).clamp(0.0, f64::from(max_minutes))
+        };
+        self.progress.set_time_tape(
+            active_minutes,
+            min_minutes,
+            max_minutes,
+            timer.status == TimerStatus::Idle,
+        );
+
+        if !self.progress.is_scrubbing() {
+            let countdown = timer.countdown_at(now);
+            value(&self.countdown, &countdown);
+            let max_font = if fresh { 28.0 } else { 26.0 };
+            fit_clock_max(&self.countdown, self.countdown.frame().size.width, max_font);
+        }
         self.countdown
             .setAccessibilityLabel(Some(&NSString::from_str(&format!(
                 "{} remaining",
@@ -604,20 +704,17 @@ impl PomodoroCard {
             };
         }
         self.progress
-            .setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                "{} progress",
-                timer.phase.label()
-            ))));
+            .setAccessibilityLabel(Some(&NSString::from_str(
+                &if timer.status == TimerStatus::Idle {
+                    format!("{} duration dial", timer.phase.label())
+                } else {
+                    format!("{} progress", timer.phase.label())
+                },
+            )));
         let cycle = timer.cycle_position(settings);
         value(
             &self.cycle_total,
-            &format!(
-                "{cycle} / {} · {}/{}/{}",
-                settings.long_break_every,
-                settings.focus_minutes,
-                settings.short_break_minutes,
-                settings.long_break_minutes,
-            ),
+            &format!("{cycle} / {}", settings.long_break_every),
         );
         self.cycle_total
             .setAccessibilityLabel(Some(&NSString::from_str(&format!(
@@ -640,118 +737,208 @@ impl PomodoroCard {
             },
         );
         let feedback_changed = self.notification.update(controller.notification_error());
-        status_changed || phase_changed || phase_changed_badge || badge_changed || feedback_changed
+        status_changed
+            || phase_changed
+            || phase_changed_badge
+            || badge_changed
+            || status_hidden_changed
+            || dial_hidden_changed
+            || restart_hidden_changed
+            || reset_hidden_changed
+            || feedback_changed
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
-        // Top row: warm amber Focus pill (mint in break) on left, compact Settings pill on right.
-        let icon_only = width < 172.0;
-        let toggle_w = if icon_only { 28.0 } else { 78.0 };
-        set_button_icon_mode(&self.settings_toggle, icon_only);
-        self.settings_toggle.setFrame(rect(
-            (width - toggle_w).max(0.0).round(),
-            4.0,
-            toggle_w,
-            24.0,
-        ));
-        self.phase
-            .place(0.0, 5.0, (width - toggle_w - 6.0).max(40.0));
-
-        // Middle hero: 10pt gap → horizontal tick-ruler dial (32pt) → 8pt gap → 34pt tabular countdown.
-        let dial_y = 38.0;
-        let dial_h = 32.0;
-        self.progress.setFrame(rect(0.0, dial_y, width, dial_h));
-        let count_y = dial_y + dial_h + 8.0;
-        self.countdown.setFrame(rect(0.0, count_y, width, 38.0));
-        fit_clock_max(&self.countdown, width, 34.0);
-
-        // Compact inline StatusBadge + "Next · Short break" (gracefully stacks with 4pt gap when narrow).
-        let status_w = self.status.measured_width(width);
+        // Band 1 — Header (y = 0..26pt, visual center y = 13pt):
+        // PhaseBadge on left, optional muted "Next · <phase>" when Idle & wide, Settings icon on right.
+        let toggle_size = 26.0;
+        let toggle_x = (width - toggle_size).max(0.0).round();
+        self.settings_toggle
+            .setFrame(rect(toggle_x, 0.0, toggle_size, toggle_size));
+        let badge_w = self.phase.place(0.0, 2.0, (toggle_x - 8.0).max(40.0));
+        let idle_no_status = self.status_host.isHidden();
         let next_w = self
             .next
             .cell()
             .map_or(0.0, |cell| cell.cellSize().width.ceil())
             .min(width);
-        let inline_gap = 6.0;
-        let after_status = if status_w + inline_gap + next_w <= width {
-            let row_y = count_y + 40.0;
-            let total_w = status_w + inline_gap + next_w;
-            let start_x = ((width - total_w) / 2.0).max(0.0).round();
-            let placed_w = self.status.place_leading(start_x, row_y, status_w);
-            self.next.setAlignment(NSTextAlignment::Left);
-            self.next.setFrame(rect(
-                start_x + placed_w + inline_gap,
-                row_y + 3.0,
-                (width - (start_x + placed_w + inline_gap)).max(0.0),
-                14.0,
-            ));
-            row_y + 20.0
+        if idle_no_status {
+            let next_x = badge_w + 8.0;
+            let next_max_w = (toggle_x - 8.0 - next_x).max(0.0);
+            if width >= 200.0 && next_max_w >= 24.0 {
+                self.next.setHidden(false);
+                self.next.setAlignment(NSTextAlignment::Left);
+                self.next.setFrame(rect(next_x, 5.0, next_max_w, 16.0));
+            } else {
+                self.next.setHidden(true);
+            }
+        }
+
+        // Band 2 — Center Hero (y = 38..94pt, 56pt tall):
+        // Idle shows interactive Time Tape; Running/Paused/complete hides Time Tape and centers status + next.
+        if idle_no_status {
+            self.progress.setFrame(rect(0.0, 38.0, width, 56.0));
         } else {
-            let status_y = count_y + 38.0;
-            self.status
-                .place_centered((width / 2.0).round(), status_y, width);
-            let next_y = status_y + 20.0 + 4.0;
-            self.next.setAlignment(NSTextAlignment::Center);
-            self.next.setFrame(rect(0.0, next_y, width, 14.0));
-            next_y + 14.0
+            let status_w = self.status.measured_width(width);
+            let inline_gap = 8.0;
+            if status_w + inline_gap + next_w <= width {
+                let total_w = status_w + inline_gap + next_w;
+                let start_x = ((width - total_w) / 2.0).max(0.0).round();
+                self.status_host
+                    .setFrame(rect(start_x, 56.0, status_w, 20.0));
+                let placed_w = self.status.place_leading(0.0, 0.0, status_w);
+                self.next.setHidden(false);
+                self.next.setAlignment(NSTextAlignment::Left);
+                self.next.setFrame(rect(
+                    start_x + placed_w + inline_gap,
+                    58.0,
+                    (width - (start_x + placed_w + inline_gap)).max(0.0),
+                    16.0,
+                ));
+            } else {
+                self.status_host.setFrame(rect(
+                    ((width - status_w) / 2.0).max(0.0).round(),
+                    47.0,
+                    status_w,
+                    20.0,
+                ));
+                self.status.place_centered(status_w / 2.0, 0.0, status_w);
+                self.next.setHidden(false);
+                self.next.setAlignment(NSTextAlignment::Center);
+                self.next.setFrame(rect(0.0, 71.0, width, 16.0));
+            }
+        }
+
+        // Band 3 — Action + Readout Row (y = 110..144pt, locked to Stopwatch actions_y = 110pt).
+        let show_restart = !self.restart.isHidden();
+        let divider_y = if width >= 215.0 {
+            let actions_y = 110.0;
+            let icon_size = 32.0;
+            let gap = 6.0;
+            let start_w = if show_restart {
+                (width - 170.0).clamp(74.0, 88.0).round()
+            } else {
+                (width - 134.0).clamp(96.0, 108.0).round()
+            };
+            let mut x = 0.0;
+            self.start.setFrame(rect(x, actions_y, start_w, 34.0));
+            x += start_w + gap;
+            if show_restart {
+                self.restart.setFrame(rect(x, 111.0, icon_size, icon_size));
+                x += icon_size + gap;
+            }
+            self.skip.setFrame(rect(x, 111.0, icon_size, icon_size));
+            x += icon_size;
+
+            let clock_x = x + 8.0;
+            let clock_w = (width - clock_x).max(0.0);
+            let max_font = if show_restart { 26.0 } else { 28.0 };
+            self.countdown.setAlignment(NSTextAlignment::Right);
+            fit_clock_max(&self.countdown, clock_w, max_font);
+            let count_h = self
+                .countdown
+                .cell()
+                .map_or(32.0, |cell| cell.cellSize().height.ceil())
+                .clamp(16.0, 36.0);
+            let count_y = (127.0 - count_h / 2.0).round().clamp(109.0, 129.0);
+            self.countdown
+                .setFrame(rect(clock_x, count_y, clock_w, count_h));
+            166.0
+        } else {
+            // Narrow fallback: centered countdown above [ Start ] [ (Restart) ] [ Skip ].
+            let count_y = 98.0;
+            self.countdown.setAlignment(NSTextAlignment::Center);
+            fit_clock_max(&self.countdown, width, 28.0);
+            self.countdown.setFrame(rect(0.0, count_y, width, 34.0));
+
+            let actions_y = 136.0;
+            let (icon_size, gap) = if width < 164.0 {
+                (28.0, 6.0)
+            } else {
+                (32.0, 8.0)
+            };
+            let icons_w = if show_restart {
+                icon_size * 2.0 + gap
+            } else {
+                icon_size
+            };
+            let start_w = (width - icons_w - gap).clamp(
+                56.0_f64.min((width - icons_w - gap).max(40.0)),
+                if show_restart { 96.0 } else { 116.0 },
+            );
+            let bar_w = start_w + gap + icons_w;
+            let mut x = ((width - bar_w) / 2.0).max(0.0).round();
+            let icon_y = actions_y + (34.0 - icon_size) / 2.0;
+            self.start.setFrame(rect(x, actions_y, start_w, 34.0));
+            x += start_w + gap;
+            if show_restart {
+                self.restart.setFrame(rect(x, icon_y, icon_size, icon_size));
+                x += icon_size + gap;
+            }
+            self.skip.setFrame(rect(x, icon_y, icon_size, icon_size));
+            actions_y + 34.0 + 14.0
         };
 
-        // Action hierarchy: 12pt gap → Start/Pause (34pt) → 8pt → Restart/Skip (28pt) → 8pt → Reset (25pt).
-        let actions_y = after_status + 12.0;
-        let pill_w = width.min(240.0).round();
-        let pill_x = ((width - pill_w) / 2.0).round();
-        self.start.setFrame(rect(pill_x, actions_y, pill_w, 34.0));
-        let half = ((pill_w - 8.0) / 2.0).floor();
-        let secondary_y = actions_y + 34.0 + 8.0;
-        self.restart.setFrame(rect(pill_x, secondary_y, half, 28.0));
-        self.skip
-            .setFrame(rect(pill_x + pill_w - half, secondary_y, half, 28.0));
-        let reset_y = secondary_y + 28.0 + 8.0;
-        self.reset.setFrame(rect(pill_x, reset_y, pill_w, 25.0));
-
-        // Bottom Focus cycle row: 12pt above hairline divider, 7pt glowing dots (6pt spacing),
-        // crisp right-aligned "0 / 4 · 25/5/15" summary.
-        let divider_y = reset_y + 25.0 + 12.0;
+        // Band 4 — Footer (divider_y = 166.0 when width >= 215pt, locked to Stopwatch).
         self.divider.setFrame(rect(0.0, divider_y, width, 1.0));
-        let y = divider_y + 7.0;
-        let label_w = self
-            .cycle
-            .cell()
-            .map_or(62.0, |cell| cell.cellSize().width.ceil())
-            .min(width);
+        let footer_y = divider_y + 12.0;
+        let reset_y_inline = footer_y - 4.0;
+        let count = usize::from(self.committed.get().long_break_every).max(1);
+        let show_reset = !self.reset.isHidden();
+        let reset_w = if show_reset { 96.0_f64.min(width) } else { 0.0 };
         let summary_w = self
             .cycle_total
             .cell()
-            .map_or(82.0, |cell| cell.cellSize().width.ceil())
+            .map_or(32.0, |cell| cell.cellSize().width.ceil() + 2.0)
             .min(width);
-        let summary_inline = width >= label_w + 8.0 + summary_w;
-        let dot_y = if summary_inline {
-            self.cycle.setFrame(rect(0.0, y, label_w, 15.0));
-            self.cycle_total.setAlignment(NSTextAlignment::Right);
-            self.cycle_total.setFrame(rect(
-                label_w + 4.0,
-                y,
-                (width - label_w - 4.0).max(0.0),
-                15.0,
-            ));
-            y + 17.0
+        let dots_natural_w = if count > 1 {
+            (count - 1) as f64 * 13.0 + 9.0
         } else {
-            self.cycle.setFrame(rect(0.0, y, width, 15.0));
-            self.cycle_total.setAlignment(NSTextAlignment::Left);
-            self.cycle_total.setFrame(rect(0.0, y + 15.0, width, 14.0));
-            y + 31.0
+            9.0
         };
-        let count = usize::from(self.committed.get().long_break_every).max(1);
-        let max_step = if count > 1 {
-            ((width - 7.0) / (count - 1) as f64).clamp(8.5, 13.0)
+        let reset_inline =
+            !show_reset || (dots_natural_w + 8.0 + summary_w + 8.0 + reset_w <= width);
+        let dots_area_w = if show_reset && reset_inline {
+            (width - reset_w - 8.0).max(0.0)
+        } else {
+            width
+        };
+        let max_dot_span = (dots_area_w - summary_w - 8.0).max(9.0);
+        let step = if count > 1 {
+            ((max_dot_span - 9.0) / (count - 1) as f64).clamp(7.5, 13.0)
         } else {
             13.0
         };
+        let row_mid = footer_y + 8.0;
         for (index, dot) in self.dots.iter().enumerate() {
-            // 9×9 frame wraps a 7×7 core dot with a 1pt soft amber glow halo.
-            dot.setFrame(rect(index as f64 * max_step - 1.0, dot_y, 9.0, 9.0));
+            // 9×9 frame wraps a 7×7 core dot with a 1pt soft glow halo.
+            dot.setFrame(rect(index as f64 * step, row_mid - 4.5, 9.0, 9.0));
         }
-        let after_cycle = dot_y + 9.0 + 2.0;
+        let dots_end = if count > 1 {
+            (count - 1) as f64 * step + 9.0
+        } else {
+            9.0
+        };
+        self.cycle_total.setAlignment(NSTextAlignment::Left);
+        self.cycle_total
+            .setFrame(rect(dots_end + 8.0, footer_y, summary_w, 16.0));
+        let after_cycle = if show_reset {
+            if reset_inline {
+                self.reset.setFrame(rect(
+                    (width - reset_w).max(0.0),
+                    reset_y_inline,
+                    reset_w,
+                    24.0,
+                ));
+                reset_y_inline + 26.0
+            } else {
+                let reset_y = footer_y + 24.0;
+                self.reset.setFrame(rect(0.0, reset_y, width, 24.0));
+                reset_y + 26.0
+            }
+        } else {
+            footer_y + 24.0
+        };
         let settings_y = if self.settings.panel.isHidden() {
             after_cycle
         } else {

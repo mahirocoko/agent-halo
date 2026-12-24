@@ -430,13 +430,15 @@ fn format_codex_usage_error(error: CodexUsageFetchError) -> String {
 }
 
 fn agy_usage_blocking() -> Result<UsageSnapshot, String> {
-    match read_antigravity_cli_usage() {
+    let cli_error = match read_antigravity_cli_usage() {
         Ok(snapshot) => return Ok(snapshot),
-        Err(AntigravityCliError::NotInstalled) => {}
         Err(AntigravityCliError::Unavailable) => {
             return Err("Antigravity CLI usage is temporarily unavailable. Refresh to retry; legacy quota sources were not substituted.".to_string());
         }
-    }
+        Err(error @ (AntigravityCliError::NotInstalled | AntigravityCliError::NotSignedIn)) => {
+            error
+        }
+    };
     if let Some(snapshot) = probe_antigravity_ls_usage() {
         return Ok(snapshot);
     }
@@ -461,6 +463,12 @@ fn agy_usage_blocking() -> Result<UsageSnapshot, String> {
         }
     }
 
+    if cli_error == AntigravityCliError::NotSignedIn {
+        return Err(
+            "Antigravity not signed in. Run `agy login` or sign in to Antigravity, then refresh."
+                .to_string(),
+        );
+    }
     if !discover_antigravity_ls_processes().is_empty() {
         return Err(if has_local_credentials {
             "Agy is running, but its local session did not return usage. Check that Agy is signed in, then refresh.".to_string()
@@ -3621,23 +3629,114 @@ fn parse_antigravity_oauth_client(value: &Value) -> Option<(String, String)> {
     Some((client_id, client_secret))
 }
 
-// The installed CLI owns its current quota route and auth. /usage is a documented
-// read-only print command, not an agent prompt. Never parse its human response or
-// forward the command envelope (which can contain account/session metadata).
+// The installed CLI owns its current quota route and auth. `usage --json` (and the
+// legacy `/usage` print command fallback) are read-only commands, not agent prompts.
+// Never parse human responses or forward command envelopes (which can contain
+// account/session metadata).
+const AGY_CLI_STDOUT_LIMIT: usize = 256 * 1024;
+const AGY_CLI_STDERR_LIMIT: usize = 16 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AntigravityCliError {
     NotInstalled,
+    NotSignedIn,
     Unavailable,
 }
 
-fn read_antigravity_cli_usage() -> Result<UsageSnapshot, AntigravityCliError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AntigravityCliOutput {
+    success: bool,
+    stdout: Option<Vec<u8>>,
+    stderr: Vec<u8>,
+}
+
+fn build_antigravity_cli_command(args: &[&str], path: &str, home: &Path) -> Command {
     let mut command = Command::new("agy");
+    command.args(args).env("PATH", path).current_dir(home);
     command
-        .args(["--output-format", "json", "-p", "/usage"])
-        .env("PATH", enriched_cli_path())
-        .current_dir(home_dir().ok_or(AntigravityCliError::Unavailable)?);
-    let bytes = run_antigravity_cli_command(command, Duration::from_secs(12))?;
-    parse_antigravity_cli_output(&bytes)
+}
+
+fn is_antigravity_cli_not_signed_in(stdout: &[u8], stderr: &[u8]) -> bool {
+    let stdout_text = String::from_utf8_lossy(stdout).to_ascii_lowercase();
+    let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    const PATTERNS: [&str; 4] = [
+        "sign in",
+        "not signed in",
+        "authentication required",
+        "please visit the url to log in",
+    ];
+    PATTERNS
+        .iter()
+        .any(|pattern| stdout_text.contains(pattern) || stderr_text.contains(pattern))
+}
+
+fn is_antigravity_cli_unknown_command(stdout: &[u8], stderr: &[u8]) -> bool {
+    let stdout_text = String::from_utf8_lossy(stdout).to_ascii_lowercase();
+    let stderr_text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    const PATTERNS: [&str; 4] = [
+        "unknown command",
+        "unknown flag",
+        "flag provided but not defined",
+        "unrecognized",
+    ];
+    PATTERNS
+        .iter()
+        .any(|pattern| stdout_text.contains(pattern) || stderr_text.contains(pattern))
+}
+
+fn interpret_antigravity_cli_output(
+    output: &AntigravityCliOutput,
+) -> Result<UsageSnapshot, AntigravityCliError> {
+    let stdout = output.stdout.as_deref().unwrap_or_default();
+    if !output.success {
+        return if is_antigravity_cli_not_signed_in(stdout, &output.stderr) {
+            Err(AntigravityCliError::NotSignedIn)
+        } else {
+            Err(AntigravityCliError::Unavailable)
+        };
+    }
+    let Some(bytes) = output.stdout.as_deref() else {
+        return Err(if is_antigravity_cli_not_signed_in(&[], &output.stderr) {
+            AntigravityCliError::NotSignedIn
+        } else {
+            AntigravityCliError::Unavailable
+        });
+    };
+    match parse_antigravity_cli_output(bytes) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(_) if is_antigravity_cli_not_signed_in(bytes, &output.stderr) => {
+            Err(AntigravityCliError::NotSignedIn)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn read_antigravity_cli_usage() -> Result<UsageSnapshot, AntigravityCliError> {
+    let path = enriched_cli_path();
+    let home = home_dir().ok_or(AntigravityCliError::Unavailable)?;
+    let primary = run_antigravity_cli_command(
+        build_antigravity_cli_command(&["usage", "--json"], &path, &home),
+        Duration::from_secs(6),
+    )?;
+    if !primary.success {
+        let stdout = primary.stdout.as_deref().unwrap_or_default();
+        if is_antigravity_cli_not_signed_in(stdout, &primary.stderr) {
+            return Err(AntigravityCliError::NotSignedIn);
+        }
+        if !is_antigravity_cli_unknown_command(stdout, &primary.stderr) {
+            return Err(AntigravityCliError::Unavailable);
+        }
+        let legacy = run_antigravity_cli_command(
+            build_antigravity_cli_command(
+                &["--output-format", "json", "-p", "/usage"],
+                &path,
+                &home,
+            ),
+            Duration::from_secs(8),
+        )?;
+        return interpret_antigravity_cli_output(&legacy);
+    }
+    interpret_antigravity_cli_output(&primary)
 }
 
 fn parse_antigravity_cli_output(bytes: &[u8]) -> Result<UsageSnapshot, AntigravityCliError> {
@@ -3649,7 +3748,7 @@ fn parse_antigravity_cli_output(bytes: &[u8]) -> Result<UsageSnapshot, Antigravi
 fn run_antigravity_cli_command(
     mut command: Command,
     timeout: Duration,
-) -> Result<Vec<u8>, AntigravityCliError> {
+) -> Result<AntigravityCliOutput, AntigravityCliError> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -3658,7 +3757,7 @@ fn run_antigravity_cli_command(
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
@@ -3671,11 +3770,26 @@ fn run_antigravity_cli_command(
         .stdout
         .take()
         .ok_or(AntigravityCliError::Unavailable)?;
-    let (sender, receiver) = mpsc::channel();
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or(AntigravityCliError::Unavailable)?;
+    let (stdout_tx, stdout_rx) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
-        let result = stdout.take(256 * 1024 + 1).read_to_end(&mut bytes);
-        let _ = sender.send((result.is_ok() && bytes.len() <= 256 * 1024).then_some(bytes));
+        let result = stdout
+            .take(AGY_CLI_STDOUT_LIMIT as u64 + 1)
+            .read_to_end(&mut bytes);
+        let _ = stdout_tx
+            .send((result.is_ok() && bytes.len() <= AGY_CLI_STDOUT_LIMIT).then_some(bytes));
+    });
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr
+            .take(AGY_CLI_STDERR_LIMIT as u64)
+            .read_to_end(&mut bytes);
+        let _ = stderr_tx.send(bytes);
     });
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -3687,33 +3801,50 @@ fn run_antigravity_cli_command(
         }
     };
     // Terminate this read's entire process group, including any helper retaining
-    // stdout, before waiting for the bounded reader. Never leave a CLI turn alive.
+    // stdout/stderr, before waiting for bounded readers. Never leave a CLI turn alive.
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.kill();
     let _ = child.wait();
-    if !status.is_some_and(|status| status.success()) {
+    let Some(status) = status else {
         return Err(AntigravityCliError::Unavailable);
-    }
-    receiver
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|_| AntigravityCliError::Unavailable)?
-        .ok_or(AntigravityCliError::Unavailable)
+    };
+    let drain_timeout = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(100));
+    let stdout = stdout_rx.recv_timeout(drain_timeout).ok().flatten();
+    let stderr = stderr_rx
+        .recv_timeout(drain_timeout)
+        .ok()
+        .unwrap_or_default();
+    Ok(AntigravityCliOutput {
+        success: status.success(),
+        stdout,
+        stderr,
+    })
 }
 
 fn parse_antigravity_cli_usage(value: &Value) -> Option<UsageSnapshot> {
-    if value.get("num_turns").and_then(Value::as_u64) != Some(0)
-        || value
-            .pointer("/command/name")
-            .and_then(Value::as_str)?
-            .trim_start_matches('/')
-            != "usage"
-    {
+    let groups = if let Some(num_turns) = value.get("num_turns") {
+        if num_turns.as_u64() != Some(0)
+            || value
+                .pointer("/command/name")
+                .and_then(Value::as_str)?
+                .trim_start_matches('/')
+                != "usage"
+        {
+            return None;
+        }
+        value.pointer("/command/data/groups")?.as_array()?
+    } else if value.get("command").is_some() {
         return None;
-    }
-    let groups = value.pointer("/command/data/groups")?.as_array()?;
+    } else if let Some(groups) = value.get("groups") {
+        groups.as_array()?
+    } else {
+        value.pointer("/data/groups")?.as_array()?
+    };
     for group in groups {
         group.get("name")?.as_str()?;
         for bucket in group.get("buckets")?.as_array()? {

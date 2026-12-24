@@ -230,6 +230,7 @@ fn main() {
         },
         pet_preview: PetPreviewStatus::Ready,
         closed_lid: ClosedLidStatus::Off,
+        timed_awake_remaining_secs: None,
     };
 
     let view = mount();
@@ -273,10 +274,10 @@ fn main() {
     let saved = view.settings().unwrap();
     assert_eq!(saved.display_awake, AwakeMode::On);
     assert_eq!(saved.system_awake, AwakeMode::Agent);
-    assert_eq!(saved.shell_finish, ShellFinish::DynamicGlass);
-    click(&view, "setup-finish-oled-black");
-    let saved = view.settings().unwrap();
     assert_eq!(saved.shell_finish, ShellFinish::OledBlack);
+    click(&view, "setup-finish-dynamic-glass");
+    let saved = view.settings().unwrap();
+    assert_eq!(saved.shell_finish, ShellFinish::DynamicGlass);
     assert!(matches!(
         actions.borrow().last(),
         Some(SetupAction::PreferenceSaved { .. })
@@ -302,14 +303,14 @@ fn main() {
         0
     );
     assert_eq!(
-        control(&view, "setup-finish-oled-black")
+        control(&view, "setup-finish-dynamic-glass")
             .downcast_ref::<NSButton>()
             .unwrap()
             .state(),
         NSControlStateValueOn
     );
     assert_eq!(
-        control(&view, "setup-finish-dynamic-glass")
+        control(&view, "setup-finish-oled-black")
             .downcast_ref::<NSButton>()
             .unwrap()
             .state(),

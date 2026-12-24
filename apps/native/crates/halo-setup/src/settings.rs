@@ -111,8 +111,8 @@ pub(crate) const MOTION_STATES: [BodyState; 5] = [
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShellFinish {
-    #[default]
     DynamicGlass,
+    #[default]
     OledBlack,
 }
 
@@ -128,8 +128,8 @@ impl ShellFinish {
 
     fn decode(value: Option<&Value>) -> Self {
         match value.and_then(Value::as_str) {
-            Some("oled-black") => Self::OledBlack,
-            _ => Self::DynamicGlass,
+            Some("dynamic-glass") => Self::DynamicGlass,
+            _ => Self::OledBlack,
         }
     }
 }
@@ -148,6 +148,7 @@ pub struct SetupSettings {
     pub completion_pet: bool,
     pub pet_size: PetSize,
     pub movement_offer: bool,
+    pub file_tray_enabled: bool,
     pub navigation_ratio: f64,
 }
 
@@ -191,6 +192,7 @@ impl SetupSettings {
             completion_pet: flag(CompletionPetEnabled, true),
             pet_size: PetSize::from_preference(string(CompletionPetSize)),
             movement_offer: flag(MovementBreakEnabled, false),
+            file_tray_enabled: flag(FileTrayEnabled, false),
             navigation_ratio: get(SetupLayout)
                 .and_then(|value| value.get(0))
                 .and_then(Value::as_f64)
@@ -220,6 +222,7 @@ pub enum PreferenceEdit {
     CompletionPet(bool),
     PetSize(PetSize),
     MovementOffer(bool),
+    FileTrayEnabled(bool),
     NavigationRatio(f64),
 }
 
@@ -260,6 +263,7 @@ impl PreferenceEdit {
             Self::CompletionPet(enabled) => (CompletionPetEnabled, json!(enabled)),
             Self::PetSize(size) => (CompletionPetSize, json!(size.preference())),
             Self::MovementOffer(enabled) => (MovementBreakEnabled, json!(enabled)),
+            Self::FileTrayEnabled(enabled) => (FileTrayEnabled, json!(enabled)),
             Self::NavigationRatio(ratio) => (SetupLayout, json!([ratio, 1.0 - ratio])),
         };
         Ok((key, Some(value)))

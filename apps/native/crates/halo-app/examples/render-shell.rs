@@ -97,7 +97,13 @@ fn main() {
         .set_route(Surface::Setup, Some(RouteView::new(setup.view())));
 
     for width in [320.0, Surface::WIDTH] {
-        for surface in Surface::ALL {
+        for surface in [
+            Surface::Usage,
+            Surface::Focus,
+            Surface::Runtime,
+            Surface::Services,
+            Surface::Setup,
+        ] {
             shell.handle(Action::Select(surface));
             paint(&shell, width, surface.height(), true);
             let bitmap = render(root, output.as_deref(), &format!("{surface:?}-{width}"));
@@ -142,6 +148,7 @@ fn main() {
             }
         }
         assert!(shell.view.button_for(Surface::Setup).isHidden());
+        assert!(shell.view.button_for(Surface::Tray).isHidden());
         assert_eq!(shell.view.keyboard_controls().count(), 2);
         shell
             .notch
@@ -154,7 +161,74 @@ fn main() {
             .makeFirstResponder(Some(shell.view.button_for(Surface::Services)));
         assert!(shell.key(PanelKey::NextTab));
         assert_eq!(shell.surface.get(), Surface::Usage);
+        let shelf = Rc::new(halo_ui::ShelfView::new(mtm));
+        let shelf_for_resize = shelf.clone();
+        shell.view.set_route(
+            Surface::Tray,
+            Some(
+                RouteView::new(shelf.view()).on_resize(move |frame| shelf_for_resize.layout(frame)),
+            ),
+        );
+        shell.view.set_file_tray_enabled(true);
+        shell.handle(Action::Select(Surface::Tray));
+        paint(&shell, width, Surface::Tray.height(), true);
+        let _ = render(root, output.as_deref(), &format!("Tray-{width}"));
+        let sample_dir = private.path().join("tray-samples");
+        let _ = std::fs::create_dir_all(sample_dir.join("assets"));
+        let sample_a = sample_dir.join("architecture-notes.md");
+        let sample_b = sample_dir.join("screenshot-very-long-name.png");
+        let sample_c = sample_dir.join("main.rs");
+        let sample_d = sample_dir.join("assets");
+        let _ = std::fs::write(&sample_a, vec![b'a'; 2048]);
+        let _ = std::fs::write(&sample_b, vec![b'b'; 128_000]);
+        let _ = std::fs::write(&sample_c, b"fn main() {}\n");
+        let staged = shelf.stage_paths(vec![sample_a, sample_b, sample_c, sample_d]);
+        assert_eq!(staged, 4, "expected 4 staged sample tray items");
+        paint(&shell, width, Surface::Tray.height(), true);
+        let _ = render(root, output.as_deref(), &format!("Tray-Populated-{width}"));
+        shell.view.set_file_tray_enabled(false);
         println!("Native offscreen Tab, Escape and tab arrows passed at {width}pt");
+    }
+
+    let mut running = halo_focus::FocusController::default();
+    let _ = running.dispatch(halo_focus::FocusAction::StartPomodoro, 1_700_000_000_000);
+    let _ = running.dispatch(halo_focus::FocusAction::StartStopwatch, 1_700_000_000_000);
+    focus.update(
+        &running,
+        1_700_000_001_000,
+        &halo_focus_ui::MoveState::Ready,
+    );
+    shell.handle(Action::Select(Surface::Focus));
+    paint(&shell, Surface::WIDTH, Surface::Focus.height(), true);
+    let _ = render(root, output.as_deref(), "Focus-Running-780");
+
+    shell.handle(Action::Select(Surface::Usage));
+    paint(&shell, Surface::WIDTH, Surface::Usage.height(), true);
+    if let Some(settings_btn) = descendants(root).into_iter().find_map(|view| {
+        let btn = view.downcast_ref::<NSButton>()?;
+        (btn.accessibilityIdentifier()?.to_string() == "Settings").then(|| btn.retain())
+    }) {
+        // SAFETY: Click the mounted Usage Settings button on the main thread.
+        unsafe { settings_btn.performClick(None) };
+        paint(&shell, Surface::WIDTH, Surface::Usage.height(), true);
+        let _ = render(root, output.as_deref(), "Usage-Settings-780");
+        if let Some(back_btn) = descendants(root).into_iter().find_map(|view| {
+            let btn = view.downcast_ref::<NSButton>()?;
+            (btn.accessibilityIdentifier()?.to_string() == "Back to Usage").then(|| btn.retain())
+        }) {
+            // SAFETY: Return to Usage overview before switching to Receipt view.
+            unsafe { back_btn.performClick(None) };
+        }
+    }
+    paint(&shell, Surface::WIDTH, Surface::Usage.height(), true);
+    if let Some(receipt_btn) = descendants(root).into_iter().find_map(|view| {
+        let btn = view.downcast_ref::<NSButton>()?;
+        (btn.title().to_string() == "Receipt").then(|| btn.retain())
+    }) {
+        // SAFETY: Click the Receipt segmented pill on the main thread.
+        unsafe { receipt_btn.performClick(None) };
+        paint(&shell, Surface::WIDTH, Surface::Usage.height(), true);
+        let _ = render(root, output.as_deref(), "Usage-Receipt-780");
     }
 
     assert!(!shell.notch.isVisible() && !app.isActive());
@@ -173,6 +247,9 @@ fn paint(shell: &shell::Shell, width: f64, height: f64, expanded: bool) {
         settled: true,
         reveal: f64::from(expanded),
         hardware_notch: false,
+        from_surface: None,
+        tab_progress: 1.0,
+        animate_mount: false,
     });
 }
 
@@ -193,6 +270,9 @@ fn check_collapsed(shell: &shell::Shell, output: Option<&Path>) {
             settled: true,
             reveal: 0.0,
             hardware_notch: hardware,
+            from_surface: None,
+            tab_progress: 1.0,
+            animate_mount: false,
         });
         for (length, label, fits) in [
             ("short", "Work", true),

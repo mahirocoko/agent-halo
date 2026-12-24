@@ -177,6 +177,27 @@ define_class!(
                 shell.space_changed();
             }
         }
+
+        #[unsafe(method(haloPowerAppearanceChanged:))]
+        fn power_appearance_changed(&self, _notification: &NSNotification) {
+            if let Some(shell) = self.ivars().shell.get() {
+                shell.refresh_power_appearance();
+            }
+        }
+
+        #[unsafe(method(stayAwakeHour:))]
+        fn stay_awake_hour(&self, _sender: &AnyObject) {
+            if let Some(product) = self.ivars().product.get() {
+                product.start_timed_awake(60);
+            }
+        }
+
+        #[unsafe(method(cancelTimedAwake:))]
+        fn cancel_timed_awake(&self, _sender: &AnyObject) {
+            if let Some(product) = self.ivars().product.get() {
+                product.cancel_timed_awake();
+            }
+        }
     }
 );
 
@@ -297,6 +318,21 @@ impl Delegate {
             sel!(togglePet:),
             ns_string!(""),
         );
+        if matches!(self.ivars().mode, Mode::Production) {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            self.menu_item(
+                &menu,
+                ns_string!("Stay Awake 1 Hour"),
+                sel!(stayAwakeHour:),
+                ns_string!(""),
+            );
+            self.menu_item(
+                &menu,
+                ns_string!("Cancel Timed Awake"),
+                sel!(cancelTimedAwake:),
+                ns_string!(""),
+            );
+        }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         self.menu_item(
             &menu,
@@ -329,12 +365,25 @@ impl Delegate {
     }
 
     fn observe_display_changes(&self) {
-        // SAFETY: Both notification selectors have the notification-center signature.
+        // SAFETY: Notification names are process-lifetime constants exported by Foundation/AppKit,
+        // and all selectors below match the single-NSNotification observer signature.
+        unsafe extern "C" {
+            static NSProcessInfoPowerStateDidChangeNotification:
+                &'static objc2_foundation::NSString;
+            static NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification:
+                &'static objc2_foundation::NSString;
+        }
         unsafe {
             NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
                 self,
                 sel!(haloScreensChanged:),
                 Some(NSApplicationDidChangeScreenParametersNotification),
+                None,
+            );
+            NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                self,
+                sel!(haloPowerAppearanceChanged:),
+                Some(NSProcessInfoPowerStateDidChangeNotification),
                 None,
             );
             NSWorkspace::sharedWorkspace()
@@ -343,6 +392,14 @@ impl Delegate {
                     self,
                     sel!(haloSpaceChanged:),
                     Some(NSWorkspaceActiveSpaceDidChangeNotification),
+                    None,
+                );
+            NSWorkspace::sharedWorkspace()
+                .notificationCenter()
+                .addObserver_selector_name_object(
+                    self,
+                    sel!(haloPowerAppearanceChanged:),
+                    Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
                     None,
                 );
         }

@@ -9,7 +9,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSButton,
-    NSButtonType, NSCell, NSCellImagePosition, NSClipView, NSControl, NSControlStateValueOff,
+    NSCell, NSCellImagePosition, NSClipView, NSControl, NSControlStateValueOff,
     NSControlStateValueOn, NSEvent, NSEventModifierFlags, NSFocusRingType, NSFont,
     NSFontWeightBold, NSFontWeightRegular, NSFontWeightSemibold, NSLineBreakMode, NSResponder,
     NSScrollView, NSScroller, NSScrollerPart, NSScrollerStyle, NSTextAlignment, NSTextField,
@@ -65,6 +65,11 @@ pub(crate) enum CanvasMode {
     SegmentedLed {
         fraction: f64,
         segments: usize,
+        accent: u32,
+    },
+    PaceBar {
+        used: f64,
+        elapsed: f64,
         accent: u32,
     },
 }
@@ -124,6 +129,14 @@ define_class!(
                     accent,
                 } => {
                     dp::draw_segmented_led_bar(bounds, *fraction, *segments, *accent);
+                    return;
+                }
+                CanvasMode::PaceBar {
+                    used,
+                    elapsed,
+                    accent,
+                } => {
+                    dp::draw_pace_bar(bounds, *used, *elapsed, *accent);
                     return;
                 }
                 CanvasMode::Rect => {}
@@ -312,12 +325,26 @@ pub(crate) fn segmented_led(
     ));
 }
 
+pub(crate) fn pace_bar(parent: &NSView, frame: NSRect, used: f64, elapsed: f64, accent: u32) {
+    parent.addSubview(&Canvas::new(
+        parent.mtm(),
+        frame,
+        Paint {
+            mode: CanvasMode::PaceBar {
+                used,
+                elapsed,
+                accent,
+            },
+            ..Paint::default()
+        },
+    ));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ButtonStyle {
     Standard,
     Circular,
     Destructive,
-    Checkbox,
     Disclosure,
     CardLink,
 }
@@ -352,11 +379,6 @@ define_class!(
             self.draw_background();
             // SAFETY: NSButton draws its native label, state and focus appearance.
             let _: () = unsafe { msg_send![super(self), drawRect: dirty] };
-            if matches!(self.ivars().style.get(), ButtonStyle::Checkbox)
-                && self.state() == NSControlStateValueOff
-            {
-                self.draw_unchecked_box();
-            }
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -534,31 +556,6 @@ impl ActionButton {
         self.set_title_ink(&self.title(), tokens::INK_SECONDARY);
     }
 
-    pub(crate) fn checkbox(&self, checked: bool, title: &str) {
-        self.ivars().style.set(ButtonStyle::Checkbox);
-        self.setButtonType(NSButtonType::Switch);
-        let title = NSString::from_str(title);
-        self.setTitle(&title);
-        self.set_title_ink(
-            &title,
-            if self.isEnabled() {
-                INK
-            } else {
-                tokens::INK_MUTED
-            },
-        );
-        self.setBordered(false);
-        // SAFETY: AppKit exports an immutable appearance name.
-        self.setAppearance(
-            NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }).as_deref(),
-        );
-        self.setState(if checked {
-            NSControlStateValueOn
-        } else {
-            NSControlStateValueOff
-        });
-    }
-
     fn set_title_ink(&self, title: &NSString, ink: u32) {
         let foreground = color(ink, 1.0);
         let attributes = NSDictionary::from_slices(
@@ -600,7 +597,6 @@ impl ActionButton {
         let style = self.ivars().style.get();
         let bounds = self.bounds();
         match style {
-            ButtonStyle::Checkbox => {}
             ButtonStyle::Disclosure => {
                 if active {
                     dp::fill_rounded(
@@ -679,21 +675,6 @@ impl ActionButton {
             }
         }
     }
-
-    fn draw_unchecked_box(&self) {
-        let bounds = self.bounds();
-        let glyph = rect(0.5, (bounds.size.height - 15.0) / 2.0, 15.0, 15.0);
-        stroke_outline(
-            glyph,
-            4.0,
-            tokens::BORDER_RGB,
-            if self.isEnabled() { 0.36 } else { 0.18 },
-        );
-    }
-}
-
-fn stroke_outline(bounds: NSRect, radius: f64, ink: u32, alpha: f64) {
-    dp::stroke_rounded(bounds, radius, ink, alpha, 1.0);
 }
 
 pub(crate) fn template_icon(parent: &NSView, frame: NSRect, bytes: &[u8], rgb: u32, alpha: f64) {

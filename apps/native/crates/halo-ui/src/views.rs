@@ -18,10 +18,12 @@ pub(crate) use halo_design::paint::{clear_rect as clear, color, fill_rounded as 
 use crate::Pointer;
 
 type Paint = Box<dyn Fn(NSRect)>;
+type DragHandler = Rc<dyn Fn(crate::shelf::DragEvent)>;
 
 pub(crate) struct CanvasState {
     paint: RefCell<Option<Paint>>,
     pointer: Option<Rc<dyn Fn(Pointer)>>,
+    drag: RefCell<Option<DragHandler>>,
     passthrough: bool,
 }
 
@@ -68,6 +70,52 @@ define_class!(
                 pointer(Pointer::Exited);
             }
         }
+
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, sender: *const objc2::runtime::AnyObject) -> usize {
+            let Some(handler) = self.ivars().drag.borrow().clone() else {
+                return crate::shelf::drag_operation_for_drop(false);
+            };
+            // SAFETY: AppKit passes a live id<NSDraggingInfo> for the drag callback duration.
+            let paths = unsafe { crate::shelf::extract_file_urls_raw(sender) };
+            let ok = !paths.is_empty();
+            if ok {
+                handler(crate::shelf::DragEvent::Entered);
+            }
+            crate::shelf::drag_operation_for_drop(ok)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn dragging_updated(&self, sender: *const objc2::runtime::AnyObject) -> usize {
+            let Some(_handler) = self.ivars().drag.borrow().as_ref() else {
+                return crate::shelf::drag_operation_for_drop(false);
+            };
+            // SAFETY: AppKit passes a live id<NSDraggingInfo> for the drag callback duration.
+            let paths = unsafe { crate::shelf::extract_file_urls_raw(sender) };
+            crate::shelf::drag_operation_for_drop(!paths.is_empty())
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _sender: *const objc2::runtime::AnyObject) {
+            if let Some(handler) = self.ivars().drag.borrow().clone() {
+                handler(crate::shelf::DragEvent::Exited);
+            }
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag_operation(&self, sender: *const objc2::runtime::AnyObject) -> bool {
+            let Some(handler) = self.ivars().drag.borrow().clone() else {
+                return false.into();
+            };
+            // SAFETY: AppKit passes a live id<NSDraggingInfo> for the drag callback duration.
+            let paths = unsafe { crate::shelf::extract_file_urls_raw(sender) };
+            if paths.is_empty() {
+                false
+            } else {
+                handler(crate::shelf::DragEvent::Dropped(paths));
+                true
+            }
+        }
     }
 );
 
@@ -94,6 +142,7 @@ impl Canvas {
         let this = Self::alloc(mtm).set_ivars(CanvasState {
             paint: RefCell::default(),
             pointer,
+            drag: RefCell::default(),
             passthrough,
         });
         // SAFETY: NSView's designated initializer with the supplied frame.
@@ -121,6 +170,10 @@ impl Canvas {
         self.ivars().paint.replace(Some(paint));
         self.setNeedsDisplay(true);
     }
+
+    pub(crate) fn on_drag(&self, handler: Option<Rc<dyn Fn(crate::shelf::DragEvent)>>) {
+        self.ivars().drag.replace(handler);
+    }
 }
 
 pub struct ButtonState {
@@ -129,6 +182,8 @@ pub struct ButtonState {
     symbol: Option<String>,
     text_mode: Cell<bool>,
     tab_state: Cell<Option<(bool, bool, u32)>>,
+    hovered: Cell<bool>,
+    hover_pill: Cell<bool>,
 }
 
 define_class!(
@@ -143,6 +198,39 @@ define_class!(
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
             true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            if self.ivars().hover_pill.get() && self.ivars().hovered.get() && self.isEnabled() {
+                let bounds = self.bounds();
+                round_rect(
+                    bounds,
+                    bounds.size.height / 2.0,
+                    halo_design::tokens::BORDER_RGB,
+                    0.09,
+                );
+            }
+            // SAFETY: Forward normal button title/image rendering to NSButton.
+            unsafe {
+                let _: () = msg_send![super(self), drawRect: dirty];
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(true);
+            if self.ivars().hover_pill.get() {
+                NSView::setNeedsDisplay(self, true);
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().hovered.set(false);
+            if self.ivars().hover_pill.get() {
+                NSView::setNeedsDisplay(self, true);
+            }
         }
 
         #[unsafe(method(haloInvoke:))]
@@ -165,9 +253,24 @@ impl ActionButton {
             symbol: symbol.map(str::to_owned),
             text_mode: Cell::new(symbol.is_none()),
             tab_state: Cell::new(None),
+            hovered: Cell::new(false),
+            hover_pill: Cell::new(false),
         });
         // SAFETY: NSButton's designated initializer and a target kept alive by the control itself.
         let button: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        // SAFETY: NSView owns the tracking area and is its owner until detachment.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveAlways
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&button),
+                None,
+            )
+        };
+        button.addTrackingArea(&area);
         let title_ns = NSString::from_str(title);
         button.setTitle(&title_ns);
         button.setAccessibilityLabel(Some(&title_ns));
@@ -268,6 +371,12 @@ impl ActionButton {
     pub(crate) fn tint(&self, color: Option<&NSColor>) {
         if objc2::available!(macos = 10.14) {
             self.setContentTintColor(color);
+        }
+    }
+
+    pub(crate) fn set_hover_pill(&self, enabled: bool) {
+        if self.ivars().hover_pill.replace(enabled) != enabled {
+            NSView::setNeedsDisplay(self, true);
         }
     }
 

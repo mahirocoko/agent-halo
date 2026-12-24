@@ -4,6 +4,7 @@
 //! state alive across refreshes to preserve CPU baselines, protected agent
 //! identities, and the short-lived Stop and Force kill capabilities.
 
+pub mod ai_stats;
 pub mod local_services;
 pub mod runtime_usage;
 pub mod usage;

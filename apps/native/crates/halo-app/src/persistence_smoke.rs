@@ -37,18 +37,18 @@ pub(super) fn edit_usage(root: &NSView) -> Result<(), String> {
 }
 
 pub(super) fn edit_setup_finish(root: &NSView) -> Result<(), String> {
-    if button_id(root, FINISH_DYNAMIC)?.state() != NSControlStateValueOn {
-        return Err("Fresh Setup did not default Shell finish to Dynamic Glass".into());
+    if button_id(root, FINISH_OLED)?.state() != NSControlStateValueOn {
+        return Err("Fresh Setup did not default Shell finish to OLED Black".into());
     }
-    click(&*button_id(root, FINISH_OLED)?);
+    click(&*button_id(root, FINISH_DYNAMIC)?);
     check_setup_finish(root)
 }
 
 pub(super) fn check_setup_finish(root: &NSView) -> Result<(), String> {
-    if button_id(root, FINISH_OLED)?.state() != NSControlStateValueOn
-        || button_id(root, FINISH_DYNAMIC)?.state() != NSControlStateValueOff
+    if button_id(root, FINISH_DYNAMIC)?.state() != NSControlStateValueOn
+        || button_id(root, FINISH_OLED)?.state() != NSControlStateValueOff
     {
-        return Err("Remounted Setup did not restore OLED Black Shell finish preference".into());
+        return Err("Remounted Setup did not restore Dynamic Glass Shell finish preference".into());
     }
     Ok(())
 }

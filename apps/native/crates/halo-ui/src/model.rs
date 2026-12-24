@@ -1,8 +1,8 @@
 /// Shell visual finish for the expanded notch and floating bottom dock.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShellFinish {
-    #[default]
     DynamicGlass,
+    #[default]
     OledBlack,
 }
 
@@ -15,17 +15,19 @@ pub enum Surface {
     Runtime,
     Services,
     Setup,
+    Tray,
 }
 
 impl Surface {
     pub const TABS: [Self; 4] = [Self::Usage, Self::Focus, Self::Runtime, Self::Services];
 
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Usage,
         Self::Focus,
         Self::Runtime,
         Self::Services,
         Self::Setup,
+        Self::Tray,
     ];
 
     pub fn title(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Surface {
             Self::Runtime => "Runtime",
             Self::Services => "Services",
             Self::Setup => "Setup",
+            Self::Tray => "Tray",
         }
     }
 
@@ -43,11 +46,12 @@ impl Surface {
     /// Total window height = concave notch body + 42pt floating bottom dock band.
     pub fn height(self) -> f64 {
         match self {
-            Self::Usage => 348.0,
-            Self::Focus => 394.0,
+            Self::Usage => 292.0,
+            Self::Focus => 332.0,
             Self::Runtime => 368.0,
             Self::Services => 374.0,
             Self::Setup => 456.0,
+            Self::Tray => 240.0,
         }
     }
 
@@ -65,6 +69,7 @@ impl Surface {
             Self::Runtime => "cpu",
             Self::Services => "server.rack",
             Self::Setup => "gearshape.fill",
+            Self::Tray => "tray.and.arrow.down",
         }
     }
 
@@ -76,6 +81,7 @@ impl Surface {
             Self::Runtime => tokens::ACCENT_RUNTIME,
             Self::Services => tokens::ACCENT_SERVICES,
             Self::Setup => tokens::INK_PRIMARY,
+            Self::Tray => tokens::ACCENT_CODEX,
         };
         (tokens::CARD_BG, tokens::INK_PRIMARY, signal)
     }

@@ -390,30 +390,145 @@ pub fn draw_segmented_led_bar(bounds: NSRect, fraction: f64, segments: usize, ac
     }
 }
 
-/// Paint Droppy's signature Pomodoro horizontal tick-ruler dial (`02-pomodoro-3x.webp`)
-/// with symmetric amber brightness falloff, taller 5-minute major ticks, crisp bright white
-/// center tick, and upward orange indicator triangle underneath.
-pub fn draw_amber_dial_ruler(bounds: NSRect, progress_fraction: f64, accent_rgb: u32) {
+/// Paint a quota burn-rate Pace Bar showing consumed fraction filled in `accent_rgb`
+/// with a crisp bright vertical tick marker at `elapsed_fraction` of the reset window.
+pub fn draw_pace_bar(bounds: NSRect, used_fraction: f64, elapsed_fraction: f64, accent_rgb: u32) {
+    if bounds.size.width < 16.0 || bounds.size.height < 4.0 {
+        return;
+    }
+    let bar_h = (bounds.size.height - 4.0).clamp(4.0, 8.0);
+    let bar_y = bounds.origin.y + (bounds.size.height - bar_h) / 2.0;
+    let track = rect(bounds.origin.x, bar_y, bounds.size.width, bar_h);
+    let radius = bar_h / 2.0;
+    fill_rounded(track, radius, tokens::BORDER_RGB, 0.12);
+
+    let used = used_fraction.clamp(0.0, 1.0);
+    if used > 0.005 {
+        let fill_w = (bounds.size.width * used).max(bar_h.min(bounds.size.width));
+        fill_rounded(
+            rect(bounds.origin.x, bar_y, fill_w, bar_h),
+            radius,
+            accent_rgb,
+            0.94,
+        );
+    }
+
+    let elapsed = elapsed_fraction.clamp(0.0, 1.0);
+    let marker_w = 2.0;
+    let marker_x = (bounds.origin.x + bounds.size.width * elapsed - marker_w / 2.0).clamp(
+        bounds.origin.x,
+        bounds.origin.x + bounds.size.width - marker_w,
+    );
+    fill_rounded(
+        rect(marker_x, bounds.origin.y, marker_w, bounds.size.height),
+        1.0,
+        tokens::INK_PRIMARY,
+        0.95,
+    );
+}
+
+/// Paint Droppy's interactive Pomodoro Time Tape dial with minute labels (`10 15 20 25 30 35 40`),
+/// symmetric quadratic edge fade, taller 5-minute major ticks, crisp white center needle,
+/// and upward indicator triangle underneath.
+pub fn draw_time_tape_dial(
+    bounds: NSRect,
+    active_minutes: f64,
+    min_minutes: f64,
+    max_minutes: f64,
+    progress_fraction: f64,
+    accent_rgb: u32,
+    show_labels: bool,
+) {
     if bounds.size.width < 60.0 || bounds.size.height < 24.0 {
         return;
     }
     let center_x = bounds.origin.x + bounds.size.width / 2.0;
-    let tick_top = bounds.origin.y + 2.0;
-    let major_h = (bounds.size.height - 12.0).clamp(12.0, 22.0);
-    let minor_h = (major_h * 0.74).max(9.0);
+    let label_band = if show_labels && bounds.size.height >= 42.0 {
+        15.0
+    } else {
+        0.0
+    };
+    let tick_top = bounds.origin.y + label_band + 2.0;
+    let major_h = (bounds.size.height - label_band - 12.0).clamp(11.0, 22.0);
+    let minor_h = (major_h * 0.70).max(8.0);
     let spacing = 7.5;
-    let half_ticks = ((bounds.size.width / 2.0 - 6.0) / spacing).floor() as i32;
-    let half_ticks = half_ticks.clamp(4, 20);
+    let half_ticks = ((bounds.size.width / 2.0 - 8.0) / spacing).floor() as i32;
+    let half_ticks = half_ticks.clamp(4, 24);
     let total_ticks = half_ticks * 2 + 1;
     let lit_cutoff = (progress_fraction.clamp(0.0, 1.0) * f64::from(total_ticks)).round() as i32;
+    let rounded_center = active_minutes.round() as i32;
 
+    if label_band > 0.0 {
+        use objc2::runtime::{AnyClass, AnyObject};
+        use objc2_app_kit::{NSFont, NSFontWeightBold, NSFontWeightMedium};
+        use objc2_foundation::NSString;
+        // SAFETY: AppKit font weights are process-lifetime constants.
+        let (bold, medium) = unsafe { (NSFontWeightBold, NSFontWeightMedium) };
+        let font_key = NSString::from_str("NSFont");
+        let fg_key = NSString::from_str("NSColor");
+        let dict_cls = AnyClass::get(c"NSMutableDictionary");
+        let min_i = min_minutes.ceil() as i32;
+        let max_i = max_minutes.floor() as i32;
+        let snapped_frac = active_minutes - active_minutes.round();
+        for offset in -half_ticks..=half_ticks {
+            let minute = rounded_center + offset;
+            if minute < min_i || minute > max_i || minute % 5 != 0 {
+                continue;
+            }
+            let x = center_x + (f64::from(offset) - snapped_frac) * spacing;
+            if x < bounds.origin.x + 12.0 || x > bounds.origin.x + bounds.size.width - 12.0 {
+                continue;
+            }
+            let dist = ((x - center_x).abs() / (bounds.size.width / 2.0)).clamp(0.0, 1.0);
+            let fade = (1.0 - dist * dist * 0.85).clamp(0.15, 0.96);
+            let is_center = offset == 0;
+            let text_str = NSString::from_str(&minute.to_string());
+            let font = NSFont::monospacedDigitSystemFontOfSize_weight(
+                if is_center { 10.5 } else { 9.5 },
+                if is_center { bold } else { medium },
+            );
+            let fg = color(
+                if is_center {
+                    tokens::INK_PRIMARY
+                } else {
+                    accent_rgb
+                },
+                if is_center { 0.98 } else { fade },
+            );
+            let Some(dict_cls) = dict_cls else {
+                continue;
+            };
+            // SAFETY: Cocoa dictionary & string drawing with validated NSFont and NSColor attributes.
+            unsafe {
+                let attrs: *mut AnyObject = objc2::msg_send![dict_cls, dictionary];
+                if attrs.is_null() {
+                    continue;
+                }
+                let _: () = objc2::msg_send![attrs, setObject: &*font, forKey: &*font_key];
+                let _: () = objc2::msg_send![attrs, setObject: &*fg, forKey: &*fg_key];
+                let size: NSSize = objc2::msg_send![&*text_str, sizeWithAttributes: attrs];
+                let pt = NSPoint::new(
+                    x - size.width / 2.0,
+                    bounds.origin.y + (label_band - size.height) / 2.0,
+                );
+                let _: () = objc2::msg_send![&*text_str, drawAtPoint: pt, withAttributes: attrs];
+            }
+        }
+    }
+
+    let snapped_frac = active_minutes - active_minutes.round();
     for offset in -half_ticks..=half_ticks {
         let idx = offset + half_ticks;
-        let x = center_x + f64::from(offset) * spacing;
-        let dist = (f64::from(offset).abs() / f64::from(half_ticks).max(1.0)).clamp(0.0, 1.0);
-        let fade = (1.0 - dist * dist * 0.78).clamp(0.20, 1.0);
+        let x = center_x + (f64::from(offset) - snapped_frac) * spacing;
+        if x < bounds.origin.x + 2.0 || x > bounds.origin.x + bounds.size.width - 2.0 {
+            continue;
+        }
+        let minute = rounded_center + offset;
+        let dist = ((x - center_x).abs() / (bounds.size.width / 2.0)).clamp(0.0, 1.0);
+        let fade = (1.0 - dist * dist * 0.80).clamp(0.18, 1.0);
         let is_center = offset == 0;
-        let is_major = offset % 5 == 0;
+        let is_major = minute % 5 == 0;
+        let in_range = minute >= min_minutes.ceil() as i32 && minute <= max_minutes.floor() as i32;
         let tick_w = if is_center { 2.4 } else { 1.8 };
         let h = if is_center || is_major {
             major_h
@@ -423,13 +538,25 @@ pub fn draw_amber_dial_ruler(bounds: NSRect, progress_fraction: f64, accent_rgb:
         let y = tick_top + (major_h - h) / 2.0;
         let (rgb, alpha) = if is_center {
             (tokens::INK_PRIMARY, 0.98)
+        } else if !in_range && show_labels {
+            (accent_rgb, 0.12 * fade)
         } else if progress_fraction > 0.001 && idx < lit_cutoff {
             (accent_rgb, 0.96 * fade)
+        } else if show_labels && offset < 0 {
+            (accent_rgb, if is_major { 0.90 } else { 0.78 } * fade)
+        } else if show_labels && offset > 0 {
+            (accent_rgb, if is_major { 0.44 } else { 0.28 } * fade)
+        } else if is_major {
+            (accent_rgb, 0.62 * fade)
         } else {
             (accent_rgb, 0.36 * fade)
         };
-        let t_rect = rect(x - tick_w / 2.0, y, tick_w, h);
-        fill_rounded(t_rect, tick_w / 2.0, rgb, alpha);
+        fill_rounded(
+            rect(x - tick_w / 2.0, y, tick_w, h),
+            tick_w / 2.0,
+            rgb,
+            alpha,
+        );
     }
 
     // Crisp upward indicator triangle right under the active center tick.
@@ -441,6 +568,21 @@ pub fn draw_amber_dial_ruler(bounds: NSRect, progress_fraction: f64, accent_rgb:
     tri.closePath();
     color(accent_rgb, 0.98).setFill();
     tri.fill();
+}
+
+/// Paint Droppy's signature Pomodoro horizontal tick-ruler dial (`02-pomodoro-3x.webp`)
+/// with symmetric amber brightness falloff, taller 5-minute major ticks, crisp bright white
+/// center tick, and upward orange indicator triangle underneath.
+pub fn draw_amber_dial_ruler(bounds: NSRect, progress_fraction: f64, accent_rgb: u32) {
+    draw_time_tape_dial(
+        bounds,
+        25.0,
+        1.0,
+        120.0,
+        progress_fraction,
+        accent_rgb,
+        false,
+    );
 }
 
 /// Paint a centered vertical resize grip pill inside a split divider.

@@ -49,6 +49,7 @@ setting_keys! {
     PetPosition => "pet-window-state.json",
     BatterySleep => "battery-sleep-preference.json",
     ShellFinish => "agent-halo.shell-finish",
+    FileTrayEnabled => "agent-halo.file-tray-enabled",
 }
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -318,7 +319,7 @@ pub(crate) fn valid(key: SettingKey, value: &Value) -> bool {
                 && fields(&config["mapping"], MOTIONS)
                     .is_some_and(|mapping| mapping.values().all(|motion| one_of(motion, MOTIONS)))
         }),
-        CompletionPetEnabled | MovementBreakEnabled => value.is_boolean(),
+        CompletionPetEnabled | MovementBreakEnabled | FileTrayEnabled => value.is_boolean(),
         CompletionPetSize => one_of(value, &["small", "medium", "large"]),
         KeepAwakeMode | SystemKeepAwakeMode => one_of(value, &["on", "agent", "off"]),
         PomodoroSettings => fields(

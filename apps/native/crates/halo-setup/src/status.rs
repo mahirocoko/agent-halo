@@ -101,6 +101,7 @@ pub struct SetupStatus {
     pub battery: BatteryStatus,
     pub closed_lid: ClosedLidStatus,
     pub pet_preview: PetPreviewStatus,
+    pub timed_awake_remaining_secs: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -110,6 +111,8 @@ pub enum SetupAction {
     OpenPermissionSettings(Permission),
     SetBatterySleepThreshold(u8),
     SetBatterySleepArmed(bool),
+    StartTimedAwake(u64),
+    CancelTimedAwake,
     StartClosedLid,
     StopClosedLid,
     /// Emitted only after halo-store confirms the visible edit.

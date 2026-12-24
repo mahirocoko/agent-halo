@@ -680,17 +680,17 @@ impl Builder<'_> {
         self.icon_row(
             "circle.lefthalf.filled",
             "Shell finish",
-            "Dynamic Glass melts black at the camera into glass below; OLED Black stays pure black",
+            "OLED Black (Leanest · lowest GPU/battery) or Dynamic Glass (Auto-switches to OLED Black in Low Power Mode)",
             vec![
-                finish_button(
-                    ShellFinish::DynamicGlass,
-                    "setup-finish-dynamic-glass",
-                    "Dynamic Glass",
-                ),
                 finish_button(
                     ShellFinish::OledBlack,
                     "setup-finish-oled-black",
                     "OLED Black",
+                ),
+                finish_button(
+                    ShellFinish::DynamicGlass,
+                    "setup-finish-dynamic-glass",
+                    "Dynamic Glass",
                 ),
             ],
         );
@@ -806,8 +806,75 @@ impl Builder<'_> {
             settings.system_awake,
             &status.system_awake,
         );
+        self.timed_awake(status.timed_awake_remaining_secs);
         self.battery(settings, status);
         self.closed_lid(&status.closed_lid);
+        self.icon_row(
+            "tray.and.arrow.down",
+            "Notch File Tray",
+            "Drag files to the notch to stage, copy paths, zip to Desktop, or drag into agent chats. Off uses zero overhead.",
+            vec![self.edit_check(
+                "setup-file-tray",
+                "Enable Notch File Tray",
+                settings.file_tray_enabled,
+                PreferenceEdit::FileTrayEnabled,
+            )],
+        );
+    }
+
+    fn timed_awake(&mut self, remaining_secs: Option<u64>) {
+        let detail = if let Some(secs) = remaining_secs {
+            let mins = secs.div_ceil(60).max(1);
+            if mins >= 60 {
+                format!(
+                    "Active · {}h {}m left (overrides On/Agent/Off until timer ends)",
+                    mins / 60,
+                    mins % 60
+                )
+            } else {
+                format!("Active · {mins}m left (overrides On/Agent/Off until timer ends)")
+            }
+        } else {
+            "Temporarily keep display and system awake without changing saved modes.".into()
+        };
+        let mut controls = vec![
+            self.action(
+                "setup-timed-awake-30",
+                "30m",
+                "Stay awake for 30 minutes",
+                || SetupAction::StartTimedAwake(30),
+                true,
+            ),
+            self.action(
+                "setup-timed-awake-60",
+                "1h",
+                "Stay awake for 1 hour",
+                || SetupAction::StartTimedAwake(60),
+                true,
+            ),
+            self.action(
+                "setup-timed-awake-120",
+                "2h",
+                "Stay awake for 2 hours",
+                || SetupAction::StartTimedAwake(120),
+                true,
+            ),
+        ];
+        if remaining_secs.is_some() {
+            controls.push(self.action(
+                "setup-timed-awake-cancel",
+                "Cancel",
+                "Cancel timed stay awake",
+                || SetupAction::CancelTimedAwake,
+                true,
+            ));
+        }
+        self.icon_row(
+            "clock.badge.checkmark",
+            "Timed stay awake",
+            &detail,
+            controls,
+        );
     }
 
     fn awake(&mut self, target: AwakeTarget, mode: AwakeMode, status: &AssertionStatus) {

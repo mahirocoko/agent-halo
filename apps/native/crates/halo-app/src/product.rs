@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,9 +19,10 @@ use halo_setup::{
 use halo_store::Store;
 use halo_system::runtime_usage::{DiscoveredAgentHost, discover_official_agent_hosts};
 use halo_system_ui::{AgentHost, Panel, PanelEvent, SessionTarget, SystemPanels};
-use halo_ui::{Action, Ambient, PetPurpose, RouteView, Surface, Tone};
+use halo_ui::{Action, Ambient, DragEvent, PetPurpose, RouteView, ShelfView, Surface, Tone};
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly, Message};
+use objc2::runtime::AnyClass;
+use objc2::{MainThreadMarker, MainThreadOnly, Message, msg_send};
 use objc2_app_kit::{NSControl, NSView, NSWorkspace};
 use objc2_foundation::{NSTimer, NSURL, ns_string};
 
@@ -30,10 +33,96 @@ use crate::system_product::{
     read_preferences, read_usage,
 };
 
-const TICK_INTERVAL_SECS: f64 = 0.1;
+const FIXTURE_TICK_SECS: f64 = 0.1;
+const ACTIVE_TIMER_TICK_SECS: f64 = 1.0;
+const MOUNTED_SYSTEM_TICK_SECS: f64 = 5.0;
+const AGENT_COLLAPSED_TICK_SECS: f64 = 15.0;
+const TIMED_AWAKE_COLLAPSED_TICK_SECS: f64 = 30.0;
 const HOST_DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
+const HOST_DISCOVERY_COLLAPSED_INTERVAL: Duration = Duration::from_secs(15);
 const CLI_ACTIVE_CPU_PERCENT: f64 = 5.0;
 const GUI_ACTIVE_CPU_PERCENT: f64 = 15.0;
+
+thread_local! {
+    static ACTIVE_PRODUCT: RefCell<Option<Weak<Product>>> = const { RefCell::new(None) };
+}
+
+static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn schedule_product_wake() {
+    if WAKE_PENDING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+    extern "C" fn drain(_context: *mut c_void) {
+        WAKE_PENDING.store(false, Ordering::Release);
+        let product = ACTIVE_PRODUCT.with(|slot| slot.borrow().as_ref().and_then(Weak::upgrade));
+        if let Some(product) = product {
+            product.tick_status();
+        }
+    }
+    // SAFETY: `_dispatch_main_q` is libSystem's static main queue; `drain` takes no owned pointer.
+    unsafe {
+        dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), drain);
+    }
+}
+
+fn set_timer_next_fire(timer: &NSTimer, delay_secs: Option<f64>, tolerance_secs: f64) {
+    let Some(date_cls) = AnyClass::get(c"NSDate") else {
+        return;
+    };
+    // SAFETY: `NSDate` factory methods return autoreleased date objects; `NSTimer` accepts both.
+    unsafe {
+        let date: *mut objc2::runtime::AnyObject = match delay_secs {
+            Some(delay) => msg_send![date_cls, dateWithTimeIntervalSinceNow: delay.max(0.05)],
+            None => msg_send![date_cls, distantFuture],
+        };
+        if !date.is_null() {
+            let _: () = msg_send![timer, setFireDate: date];
+            let _: () = msg_send![timer, setTolerance: tolerance_secs.max(0.0)];
+        }
+    }
+}
+
+struct HostScanner {
+    trigger: mpsc::SyncSender<()>,
+}
+
+impl HostScanner {
+    fn spawn(send: mpsc::SyncSender<Event>) -> Option<Self> {
+        let (trigger, rx) = mpsc::sync_channel::<()>(1);
+        std::thread::Builder::new()
+            .name("halo-official-hosts".into())
+            .spawn(move || {
+                while rx.recv().is_ok() {
+                    let hosts = discover_official_agent_hosts();
+                    if send.send(Event::OfficialHosts(hosts)).is_err() {
+                        break;
+                    }
+                    schedule_product_wake();
+                }
+            })
+            .ok()?;
+        Some(Self { trigger })
+    }
+
+    fn request(&self) -> bool {
+        matches!(
+            self.trigger.try_send(()),
+            Ok(()) | Err(mpsc::TrySendError::Full(()))
+        )
+    }
+}
 
 enum Event {
     Focus(FocusIntent),
@@ -75,6 +164,7 @@ pub(crate) struct Product {
     focus: FocusView,
     setup: SetupView,
     system: SystemPanels,
+    shelf: ShelfView,
     companion: RefCell<Option<CompanionCoordinator>>,
     unavailable_focus: FocusController,
     power: RefCell<Option<PowerController>>,
@@ -83,8 +173,10 @@ pub(crate) struct Product {
     permission_pending: Cell<bool>,
     discovery_pending: Cell<bool>,
     last_discovery: Cell<Option<Instant>>,
+    host_scanner: RefCell<Option<HostScanner>>,
     official_hosts_active: Cell<bool>,
     host_cpu_baselines: RefCell<HashMap<(i32, u64), (u64, Instant)>>,
+    timed_awake_until: Cell<Option<Instant>>,
     store: Rc<Store>,
     service_access: Arc<ServiceAccess>,
     events: mpsc::Receiver<Event>,
@@ -118,6 +210,7 @@ impl Product {
             .unwrap_or_default();
         let (send, events) = mpsc::sync_channel(64);
         let focus = FocusView::new(mtm, Rc::new(callback(send.clone(), Event::Focus)));
+        let shelf = ShelfView::new(mtm);
         let setup = SetupView::new(
             mtm,
             store.clone(),
@@ -177,6 +270,7 @@ impl Product {
             focus,
             setup,
             system,
+            shelf,
             companion: RefCell::new(companion),
             unavailable_focus: FocusController::default(),
             power: RefCell::new(power),
@@ -185,8 +279,14 @@ impl Product {
             permission_pending: Cell::new(false),
             discovery_pending: Cell::new(false),
             last_discovery: Cell::new(None),
+            host_scanner: RefCell::new(
+                (!fixture)
+                    .then(|| HostScanner::spawn(send.clone()))
+                    .flatten(),
+            ),
             official_hosts_active: Cell::new(false),
             host_cpu_baselines: RefCell::default(),
+            timed_awake_until: Cell::new(None),
             store,
             service_access,
             events,
@@ -204,23 +304,26 @@ impl Product {
             closing: Cell::new(false),
             config,
         });
+        ACTIVE_PRODUCT.with(|slot| {
+            slot.replace(Some(Rc::downgrade(&product)));
+        });
         shell.on_pet(Rc::new(callback(send, Event::Pet)));
         product.mount(shell);
         product.check_permissions();
         product.poll_official_hosts(true);
         product.apply_settings();
         product.reload_layouts();
-        product.tick_status();
         let weak = Rc::downgrade(&product);
         product
             .status_timer
-            .replace(Some(timer(TICK_INTERVAL_SECS, true, move |timer| {
+            .replace(Some(timer(ACTIVE_TIMER_TICK_SECS, true, move |timer| {
                 if let Some(product) = weak.upgrade() {
                     product.tick_status();
                 } else {
                     timer.invalidate();
                 }
             })));
+        product.tick_status();
         Ok(product)
     }
 
@@ -239,8 +342,13 @@ impl Product {
             Some(
                 RouteView::new(self.focus.view())
                     .on_active(move |active| {
-                        if !active && let Some(product) = inactive.upgrade() {
-                            product.focus.deactivate();
+                        if let Some(product) = inactive.upgrade() {
+                            if active {
+                                product.project_focus();
+                            } else {
+                                product.focus.deactivate();
+                            }
+                            product.reschedule_status_timer();
                         }
                     })
                     .on_keyboard(move || {
@@ -265,15 +373,56 @@ impl Product {
             ),
         );
         let weak = Rc::downgrade(self);
+        let resize = Rc::downgrade(self);
+        shell.view.set_route(
+            Surface::Tray,
+            Some(RouteView::new(self.shelf.view()).on_resize(move |frame| {
+                if let Some(product) = resize.upgrade() {
+                    product.shelf.layout(frame);
+                }
+            })),
+        );
+        if let Some(shell) = self.shell.upgrade() {
+            let drag_weak = weak;
+            let shell_weak = Rc::downgrade(&shell);
+            shell.view.on_drag(Some(Rc::new(move |event| {
+                let (Some(product), Some(shell)) = (drag_weak.upgrade(), shell_weak.upgrade())
+                else {
+                    return;
+                };
+                match event {
+                    DragEvent::Entered => {
+                        product.shelf.set_drag_hover(true);
+                        if shell.surface.get() != Surface::Tray || !shell.expanded.get() {
+                            shell.handle(Action::Select(Surface::Tray));
+                        }
+                    }
+                    DragEvent::Exited => {
+                        product.shelf.set_drag_hover(false);
+                    }
+                    DragEvent::Dropped(paths) => {
+                        product.shelf.stage_paths(paths);
+                        if shell.surface.get() != Surface::Tray || !shell.expanded.get() {
+                            shell.handle(Action::Select(Surface::Tray));
+                        }
+                    }
+                }
+            })));
+        }
+        let weak = Rc::downgrade(self);
         let current_settings = Rc::downgrade(self);
         shell.view.set_route(
             Surface::Setup,
             Some(
                 RouteView::new(self.setup.view())
                     .on_active(move |mounted| {
-                        if mounted && let Some(product) = current_settings.upgrade() {
-                            let _ = product.setup.reload_settings();
-                            product.check_permissions();
+                        if let Some(product) = current_settings.upgrade() {
+                            if mounted {
+                                let _ = product.setup.reload_settings();
+                                product.check_permissions();
+                                product.refresh_setup();
+                            }
+                            product.reschedule_status_timer();
                         }
                     })
                     .on_keyboard(move || {
@@ -306,6 +455,7 @@ impl Product {
                                 if mounted && matches!(panel, Panel::Runtime | Panel::Services) {
                                     product.poll_official_hosts(true);
                                 }
+                                product.reschedule_status_timer();
                             }
                         })
                         .on_escape(move || {
@@ -364,36 +514,148 @@ impl Product {
                 }
             }
         }
+        self.reconcile_timed_awake();
         self.poll_official_hosts(false);
         self.sync_display();
         self.refresh_setup();
         self.adjust_companion_clock();
         self.project_focus();
+        self.reschedule_status_timer();
+    }
+
+    fn reconcile_timed_awake(&self) {
+        if let Some(deadline) = self.timed_awake_until.get()
+            && deadline <= Instant::now()
+        {
+            self.timed_awake_until.set(None);
+            self.sync_power();
+        }
+    }
+
+    fn needs_agent_polling(&self) -> bool {
+        let mounted = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.view.mounted_surface());
+        let system_open = matches!(mounted, Some(Surface::Runtime | Surface::Services));
+        let agent_awake = self.settings.borrow().as_ref().is_some_and(|settings| {
+            settings.display_awake == AwakeMode::Agent || settings.system_awake == AwakeMode::Agent
+        });
+        let pet_visible = self.companion_panel_visible();
+        system_open || agent_awake || pet_visible
+    }
+
+    fn companion_panel_visible(&self) -> bool {
+        self.shell.upgrade().is_some_and(|shell| {
+            let app = objc2_app_kit::NSApplication::sharedApplication(shell.view.view().mtm());
+            app.windows().iter().any(|window| {
+                window.windowNumber() != shell.notch.windowNumber()
+                    && window.isVisible()
+                    && window
+                        .styleMask()
+                        .contains(objc2_app_kit::NSWindowStyleMask::NonactivatingPanel)
+            })
+        })
+    }
+
+    fn reschedule_status_timer(&self) {
+        if self.closing.get() {
+            return;
+        }
+        let timer_ref = self.status_timer.borrow();
+        let Some(timer) = timer_ref.as_ref() else {
+            return;
+        };
+        let mounted = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.view.mounted_surface());
+        let focus_running = self.companion.borrow().as_ref().is_some_and(|owner| {
+            let focus = owner.focus();
+            focus.pomodoro().status == halo_focus::TimerStatus::Running
+                || focus.stopwatch().status == halo_focus::TimerStatus::Running
+        });
+        let timed_remaining = self.timed_awake_remaining_secs();
+        let agent_awake = self.settings.borrow().as_ref().is_some_and(|settings| {
+            settings.display_awake == AwakeMode::Agent || settings.system_awake == AwakeMode::Agent
+        });
+        let (delay, tolerance) = if self.config.fixture && mounted.is_some() {
+            (Some(FIXTURE_TICK_SECS), 0.02)
+        } else if focus_running || (timed_remaining.is_some() && mounted == Some(Surface::Setup)) {
+            (Some(ACTIVE_TIMER_TICK_SECS), 0.1)
+        } else if matches!(mounted, Some(Surface::Runtime | Surface::Services)) {
+            (Some(MOUNTED_SYSTEM_TICK_SECS), 0.5)
+        } else if let Some(remaining) = timed_remaining {
+            (
+                Some((remaining as f64).clamp(1.0, TIMED_AWAKE_COLLAPSED_TICK_SECS)),
+                1.0,
+            )
+        } else if agent_awake || self.companion_panel_visible() {
+            (Some(AGENT_COLLAPSED_TICK_SECS), 2.0)
+        } else {
+            (None, 0.0)
+        };
+        set_timer_next_fire(timer, delay, tolerance);
+    }
+
+    fn timed_awake_remaining_secs(&self) -> Option<u64> {
+        let deadline = self.timed_awake_until.get()?;
+        let now = Instant::now();
+        if deadline > now {
+            Some(deadline.saturating_duration_since(now).as_secs().max(1))
+        } else {
+            self.timed_awake_until.set(None);
+            None
+        }
+    }
+
+    pub(crate) fn start_timed_awake(&self, minutes: u64) {
+        let clamped = minutes.clamp(1, 24 * 60);
+        self.timed_awake_until
+            .set(Some(Instant::now() + Duration::from_secs(clamped * 60)));
+        self.sync_power();
+        self.refresh_setup();
+        self.project_focus();
+        self.reschedule_status_timer();
+    }
+
+    pub(crate) fn cancel_timed_awake(&self) {
+        self.timed_awake_until.set(None);
+        self.sync_power();
+        self.refresh_setup();
+        self.project_focus();
+        self.reschedule_status_timer();
     }
 
     fn poll_official_hosts(&self, force: bool) {
         if self.config.fixture || self.discovery_pending.get() {
             return;
         }
+        if !force && !self.needs_agent_polling() {
+            return;
+        }
+        let mounted = self
+            .shell
+            .upgrade()
+            .and_then(|shell| shell.view.mounted_surface());
+        let interval = if matches!(mounted, Some(Surface::Runtime | Surface::Services)) {
+            HOST_DISCOVERY_INTERVAL
+        } else {
+            HOST_DISCOVERY_COLLAPSED_INTERVAL
+        };
         let due = force
             || self
                 .last_discovery
                 .get()
-                .is_none_or(|seen| seen.elapsed() >= HOST_DISCOVERY_INTERVAL);
+                .is_none_or(|seen| seen.elapsed() >= interval);
         if !due {
             return;
         }
-        self.discovery_pending.set(true);
-        let send = self.send.clone();
-        if std::thread::Builder::new()
-            .name("halo-official-hosts".into())
-            .spawn(move || {
-                let hosts = discover_official_agent_hosts();
-                let _ = send.send(Event::OfficialHosts(hosts));
-            })
-            .is_err()
-        {
-            self.discovery_pending.set(false);
+        let Some(scanner) = self.host_scanner.borrow().as_ref().map(|s| s.request()) else {
+            return;
+        };
+        if scanner {
+            self.discovery_pending.set(true);
         }
     }
 
@@ -432,16 +694,7 @@ impl Product {
     }
 
     fn adjust_companion_clock(self: &Rc<Self>) {
-        let needs_frames = self.shell.upgrade().is_some_and(|shell| {
-            let app = objc2_app_kit::NSApplication::sharedApplication(shell.view.view().mtm());
-            app.windows().iter().any(|window| {
-                window.windowNumber() != shell.notch.windowNumber()
-                    && window.isVisible()
-                    && window
-                        .styleMask()
-                        .contains(objc2_app_kit::NSWindowStyleMask::NonactivatingPanel)
-            })
-        });
+        let needs_frames = self.companion_panel_visible();
         if needs_frames {
             if self.motion_timer.borrow().is_none() {
                 let weak = Rc::downgrade(self);
@@ -497,8 +750,27 @@ impl Product {
         {
             self.focus.update(focus, now, &self.move_state.borrow());
         }
+        let timed_remaining = self.timed_awake_remaining_secs();
+        let active_hosts = self.active_host_summary();
         if let Some(shell) = self.shell.upgrade() {
-            shell.set_ambient(ambient(focus, now));
+            shell.set_ambient(ambient(focus, now, timed_remaining, active_hosts));
+        }
+    }
+
+    fn active_host_summary(&self) -> Option<String> {
+        if !self.official_hosts_active.get() {
+            return None;
+        }
+        let hosts = self.service_access.active_host_count();
+        if hosts == 0 {
+            return None;
+        }
+        if hosts == 1 {
+            self.service_access
+                .single_host_label()
+                .or_else(|| Some("1 agent".into()))
+        } else {
+            Some(format!("{hosts} agents"))
         }
     }
 
@@ -574,6 +846,8 @@ impl Product {
             SetupAction::SetBatterySleepArmed(armed) => {
                 self.apply_battery(BatteryAction::Armed(armed))
             }
+            SetupAction::StartTimedAwake(minutes) => self.start_timed_awake(minutes),
+            SetupAction::CancelTimedAwake => self.cancel_timed_awake(),
             SetupAction::StartClosedLid => self.start_closed_lid(),
             SetupAction::StopClosedLid => self.stop_closed_lid(),
         }
@@ -610,6 +884,7 @@ impl Product {
                 Err(error) => PermissionStatus::Failed(error),
             };
             let _ = send.send(Event::Permissions(camera, notifications));
+            schedule_product_wake();
         });
     }
 
@@ -655,6 +930,7 @@ impl Product {
                     .name("halo-lid-authorization".into())
                     .spawn(move || {
                         let _ = send.send(Event::LidStarted(request.run()));
+                        schedule_product_wake();
                     })
                 {
                     self.status.borrow_mut().closed_lid =
@@ -693,6 +969,10 @@ impl Product {
                     halo_setup::ShellFinish::DynamicGlass => halo_ui::ShellFinish::DynamicGlass,
                     halo_setup::ShellFinish::OledBlack => halo_ui::ShellFinish::OledBlack,
                 });
+                shell.set_file_tray_enabled(settings.file_tray_enabled);
+                if !settings.file_tray_enabled {
+                    self.shelf.clear();
+                }
                 shell.set_display(settings.display.as_ref().map(|preference| {
                     halo_platform::DisplayPreference {
                         id: preference.macos_id().unwrap_or(u32::MAX),
@@ -800,14 +1080,23 @@ impl Product {
     fn sync_power(&self) {
         let power = self.power.borrow();
         let settings = self.settings.borrow();
+        let timed_remaining = self.timed_awake_remaining_secs();
         let (Some(power), Some(settings)) = (power.as_ref(), settings.as_ref()) else {
+            self.status.borrow_mut().timed_awake_remaining_secs = timed_remaining;
             return;
         };
         let working = self.official_hosts_active.get();
-        let mode = |mode| match mode {
-            AwakeMode::On => KeepAwakeMode::On,
-            AwakeMode::Agent => KeepAwakeMode::Agent,
-            AwakeMode::Off => KeepAwakeMode::Off,
+        let timed_active = timed_remaining.is_some();
+        let mode = |mode| {
+            if timed_active {
+                KeepAwakeMode::On
+            } else {
+                match mode {
+                    AwakeMode::On => KeepAwakeMode::On,
+                    AwakeMode::Agent => KeepAwakeMode::Agent,
+                    AwakeMode::Off => KeepAwakeMode::Off,
+                }
+            }
         };
         let assertion = |result| match result {
             Ok(true) => AssertionStatus::Active,
@@ -815,6 +1104,7 @@ impl Product {
             Err(error) => AssertionStatus::Failed(error),
         };
         let mut status = self.status.borrow_mut();
+        status.timed_awake_remaining_secs = timed_remaining;
         status.display_awake =
             assertion(power.set_display_awake(mode(settings.display_awake), working));
         status.system_awake =
@@ -832,6 +1122,11 @@ impl Product {
         if self.closing.replace(true) {
             return;
         }
+        ACTIVE_PRODUCT.with(|slot| {
+            slot.take();
+        });
+        self.timed_awake_until.set(None);
+        self.host_scanner.take();
         if let Some(timer) = self.motion_timer.take() {
             timer.invalidate();
         }
@@ -937,6 +1232,8 @@ fn callback<T>(send: mpsc::SyncSender<Event>, event: impl Fn(T) -> Event + 'stat
     move |value| {
         if let Err(mpsc::TrySendError::Full(_)) = send.try_send(event(value)) {
             eprintln!("Agent Halo action queue is busy");
+        } else {
+            schedule_product_wake();
         }
     }
 }
@@ -947,7 +1244,12 @@ pub(crate) fn epoch_ms() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
-fn ambient(focus: &FocusController, now: u64) -> Option<Ambient> {
+fn ambient(
+    focus: &FocusController,
+    now: u64,
+    timed_awake_remaining_secs: Option<u64>,
+    active_host_summary: Option<String>,
+) -> Option<Ambient> {
     use halo_focus::TimerStatus;
     let timer = focus.pomodoro();
     let stopwatch = focus.stopwatch();
@@ -981,6 +1283,26 @@ fn ambient(focus: &FocusController, now: u64) -> Option<Ambient> {
             } else {
                 Tone::Neutral
             },
+        });
+    }
+    if let Some(secs) = timed_awake_remaining_secs {
+        let mins = secs.div_ceil(60).max(1);
+        let right = if mins >= 60 {
+            format!("{}h {}m", mins / 60, mins % 60)
+        } else {
+            format!("{mins}m left")
+        };
+        return Some(Ambient {
+            primary: "Awake".into(),
+            secondary: right,
+            tone: Tone::Attention,
+        });
+    }
+    if let Some(host_label) = active_host_summary {
+        return Some(Ambient {
+            primary: host_label,
+            secondary: "Working".into(),
+            tone: Tone::Working,
         });
     }
     None
@@ -1110,5 +1432,27 @@ mod tests {
             start + Duration::from_secs(15),
             &mut baselines
         ));
+    }
+
+    #[test]
+    fn ambient_priority_orders_timers_then_timed_awake_then_working_agents() {
+        let focus = FocusController::default();
+        assert_eq!(ambient(&focus, 0, None, None), None);
+        assert_eq!(
+            ambient(&focus, 0, None, Some("Codex".into())),
+            Some(Ambient {
+                primary: "Codex".into(),
+                secondary: "Working".into(),
+                tone: Tone::Working,
+            })
+        );
+        assert_eq!(
+            ambient(&focus, 0, Some(2700), Some("Codex".into())),
+            Some(Ambient {
+                primary: "Awake".into(),
+                secondary: "45m left".into(),
+                tone: Tone::Attention,
+            })
+        );
     }
 }

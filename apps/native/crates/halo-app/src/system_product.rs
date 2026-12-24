@@ -400,6 +400,7 @@ struct ServiceAccessState {
     trusted: bool,
     generation: u64,
     session_hosts: BTreeSet<(i32, u64)>,
+    host_labels: Vec<String>,
 }
 
 impl ServiceAccess {
@@ -409,6 +410,7 @@ impl ServiceAccess {
         };
         let Some(targets) = targets else {
             state.session_hosts.clear();
+            state.host_labels.clear();
             if state.trusted {
                 state.invalidate();
             }
@@ -418,11 +420,36 @@ impl ServiceAccess {
             .iter()
             .map(|target| (target.process_id, target.started_at_ms))
             .collect();
+        state.host_labels = targets
+            .iter()
+            .map(|target| {
+                match target.host {
+                    halo_system_ui::AgentHost::Codex => "Codex",
+                    halo_system_ui::AgentHost::Antigravity => "Antigravity",
+                    halo_system_ui::AgentHost::Claude => "Claude Code",
+                    halo_system_ui::AgentHost::Cursor => "Cursor",
+                }
+                .to_owned()
+            })
+            .collect();
         if state.session_hosts != hosts {
             state.session_hosts = hosts;
             state.generation = state.generation.wrapping_add(1);
         }
         state.trusted = true;
+    }
+
+    pub(crate) fn active_host_count(&self) -> usize {
+        self.state
+            .lock()
+            .map_or(0, |state| state.session_hosts.len())
+    }
+
+    pub(crate) fn single_host_label(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|state| (state.host_labels.len() == 1).then(|| state.host_labels[0].clone()))
     }
 
     #[cfg(test)]
@@ -672,6 +699,16 @@ impl SystemBackend for FixtureBackend {
 
     fn open(&self, _: &str) -> Result<(), String> {
         Err("Smoke fixture does not open external URLs".into())
+    }
+
+    fn ai_stats(
+        &self,
+        range: halo_system::ai_stats::StatsRange,
+    ) -> halo_system::ai_stats::LocalAiStats {
+        halo_system::ai_stats::LocalAiStats {
+            range,
+            ..Default::default()
+        }
     }
 }
 

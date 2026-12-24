@@ -70,6 +70,7 @@ pub(crate) struct StopwatchCard {
     pub(crate) card: Card,
     icon: Retained<objc2_app_kit::NSImageView>,
     title: Retained<NSTextField>,
+    status_host: Retained<Canvas>,
     status: StatusBadge,
     elapsed: Retained<NSTextField>,
     start: Retained<NSButton>,
@@ -86,16 +87,24 @@ pub(crate) struct StopwatchCard {
     discard_armed: Cell<bool>,
     clear_armed: Cell<bool>,
     action: Callback,
+    relayout: crate::pomodoro::SettingsRelayout,
 }
 
 impl StopwatchCard {
-    pub(crate) fn new(mtm: MainThreadMarker, action: Callback) -> Rc<Self> {
+    pub(crate) fn new(
+        mtm: MainThreadMarker,
+        action: Callback,
+        relayout: crate::pomodoro::SettingsRelayout,
+    ) -> Rc<Self> {
         Rc::new_cyclic(|owner: &std::rc::Weak<Self>| {
             let card = Card::new(mtm, "Stopwatch", MINT);
             let parent = &card.body;
             let icon = heading_icon(parent, "stopwatch", MINT);
             let title = heading(parent, "Stopwatch");
-            let status = StatusBadge::new(parent, "focus-stopwatch-status");
+            let status_host = Canvas::new(mtm, None, 0.0);
+            status_host.setHidden(true);
+            parent.addSubview(&status_host);
+            let status = StatusBadge::new(&status_host, "focus-stopwatch-status");
             let elapsed = clock(parent, "focus-stopwatch-elapsed");
             elapsed.setAccessibilityLabel(Some(&NSString::from_str("Stopwatch elapsed time")));
             let start = button(parent, "focus-stopwatch-start", "Start", {
@@ -116,6 +125,7 @@ impl StopwatchCard {
                 let action = action.clone();
                 move || action(FocusIntent::Timer(FocusAction::FinishStopwatch))
             });
+            finish.setHidden(true);
             let discard = button(parent, "focus-stopwatch-discard", "Discard", {
                 let owner = owner.clone();
                 move || {
@@ -128,6 +138,7 @@ impl StopwatchCard {
                     }
                 }
             });
+            discard.setHidden(true);
             let history_title = label(parent, "History", 11.0, true, INK);
             let history_divider = separator(parent);
             let clear = button(parent, "focus-stopwatch-clear", "Clear history", {
@@ -142,6 +153,7 @@ impl StopwatchCard {
                     }
                 }
             });
+            clear.setHidden(true);
             let empty = note(parent);
             empty.setHidden(true);
             for control in [&start, &finish, &discard, &clear] {
@@ -151,6 +163,7 @@ impl StopwatchCard {
                 card,
                 icon,
                 title,
+                status_host,
                 status,
                 elapsed,
                 start,
@@ -167,12 +180,14 @@ impl StopwatchCard {
                 discard_armed: Cell::new(false),
                 clear_armed: Cell::new(false),
                 action,
+                relayout,
             }
         })
     }
 
     fn arm_discard(&self, armed: bool) {
-        if self.discard_armed.replace(armed) != armed {
+        let changed = self.discard_armed.replace(armed) != armed;
+        if changed {
             destructive(&self.discard, armed);
         }
         let (title, name) = if armed {
@@ -184,6 +199,9 @@ impl StopwatchCard {
             ("Discard", "Discard current Stopwatch session")
         };
         caption(&self.discard, title, name);
+        if changed {
+            (self.relayout)(None);
+        }
     }
 
     fn arm_clear(&self, armed: bool) {
@@ -205,6 +223,7 @@ impl StopwatchCard {
 
     pub(crate) fn update(&self, controller: &FocusController, now: u64) -> bool {
         let timer = controller.stopwatch();
+        let active = timer.status != TimerStatus::Idle;
         let action = match timer.status {
             TimerStatus::Idle => "Start",
             TimerStatus::Running => "Pause",
@@ -212,11 +231,16 @@ impl StopwatchCard {
         };
         caption(&self.start, action, action);
         self.start.setEnabled(true);
-        self.finish.setEnabled(timer.status != TimerStatus::Idle);
-        self.discard.setEnabled(timer.status != TimerStatus::Idle);
+        let controls_visibility_changed = self.finish.isHidden() == active;
+        self.finish.setEnabled(active);
+        self.finish.setHidden(!active);
+        self.discard.setEnabled(active);
+        self.discard.setHidden(!active);
         let status_changed = self.timer_status.replace(timer.status) != timer.status;
         self.arm_discard(self.discard_armed.get() && !status_changed);
         let badge_changed = self.status.update(timer.status, None);
+        let status_visibility_changed = self.status_host.isHidden() == active;
+        self.status_host.setHidden(!active);
         self.elapsed.setTextColor(Some(&color(
             if timer.status == TimerStatus::Running {
                 MINT
@@ -237,13 +261,22 @@ impl StopwatchCard {
             self.history.replace(history.to_vec());
         }
         self.arm_clear(self.clear_armed.get() && !history_changed);
-        self.clear.setEnabled(!history.is_empty());
-        self.empty.setHidden(!history.is_empty());
+        let has_history = !history.is_empty();
+        let clear_visibility_changed = self.clear.isHidden() == has_history;
+        self.clear.setEnabled(has_history);
+        self.clear.setHidden(!has_history);
+        self.empty.setHidden(has_history);
         value(&self.empty, "Finished sessions will appear here.");
         if history_changed || calendar_changed {
             self.replace_groups(history, calendar.map(|(date, _)| date));
         }
-        history_changed || calendar_changed || badge_changed
+        history_changed
+            || calendar_changed
+            || badge_changed
+            || status_changed
+            || controls_visibility_changed
+            || status_visibility_changed
+            || clear_visibility_changed
     }
 
     fn replace_groups(&self, history: &[StopwatchHistoryEntry], today: Option<NaiveDate>) {
@@ -284,68 +317,111 @@ impl StopwatchCard {
     }
 
     pub(crate) fn layout(&self, width: f64) -> f64 {
-        // Header: mint stopwatch icon + bold white title on left, emerald-dot pill badge right when wide.
-        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
-        let badge_in_header = width >= 176.0;
+        // Band 1 — Header (y = 0..26pt, visual center y = 13pt matching PhaseBadge):
+        // mint stopwatch icon + bold title on left, status badge only when Running/Paused.
+        self.icon.setFrame(rect(0.0, 5.5, 15.0, 15.0));
+        let show_status = !self.status_host.isHidden();
+        let badge_in_header = show_status && width >= 176.0;
         let title_w = if badge_in_header {
             (width - 96.0).max(0.0)
         } else {
             (width - 21.0).max(0.0)
         };
-        self.title.setFrame(rect(21.0, 7.0, title_w, 19.0));
+        self.title.setFrame(rect(21.0, 3.5, title_w, 19.0));
 
-        // Center hero: generous 18pt breathing space above 32pt tabular readout.
-        let compact = width < 150.0;
-        let elapsed_y = 26.0 + 18.0;
-        self.elapsed.setFrame(rect(0.0, elapsed_y, width, 38.0));
+        // Band 2 — Center Hero (y = 46..86pt): centered 32pt tabular readout.
+        let elapsed_y = 46.0;
+        self.elapsed.setFrame(rect(0.0, elapsed_y, width, 40.0));
         fit_clock_max(&self.elapsed, width, 32.0);
-        let actions_y = if badge_in_header {
-            self.status.place_trailing(width, 6.0, 92.0);
-            elapsed_y + 38.0 + 14.0
+        if show_status {
+            if badge_in_header {
+                let status_w = self.status.measured_width(92.0);
+                self.status_host
+                    .setFrame(rect((width - status_w).max(0.0), 3.0, status_w, 20.0));
+                self.status.place_trailing(status_w, 0.0, status_w);
+            } else {
+                let status_w = self.status.measured_width(width);
+                self.status_host.setFrame(rect(
+                    ((width - status_w) / 2.0).max(0.0).round(),
+                    elapsed_y + 39.0,
+                    status_w,
+                    20.0,
+                ));
+                self.status.place_centered(status_w / 2.0, 0.0, status_w);
+            }
+        }
+
+        // Band 3 — Action Row (y = 110..144pt, locked to Pomodoro):
+        // - Idle: single centered Mint [ Start ] capsule.
+        // - Running / Paused: 1 clean row [ Pause/Resume ] + [ Finish ] + [ Discard ] when >= 184pt.
+        let actions_y = 110.0;
+        let after_controls = if self.finish.isHidden() {
+            let start_w = width.min(132.0).round();
+            let start_x = ((width - start_w) / 2.0).round();
+            self.start.setFrame(rect(start_x, actions_y, start_w, 34.0));
+            actions_y + 34.0
+        } else if width >= 184.0 && !self.discard_armed.get() {
+            let row_w = width.min(256.0).round();
+            let row_x = ((width - row_w) / 2.0).round();
+            let gap = 6.0;
+            let usable = (row_w - 2.0 * gap).max(0.0);
+            let start_w = (usable * 0.36).round();
+            let finish_w = (usable * 0.31).round();
+            let discard_w = (usable - start_w - finish_w).max(0.0);
+            self.start.setFrame(rect(row_x, actions_y, start_w, 34.0));
+            self.finish
+                .setFrame(rect(row_x + start_w + gap, actions_y, finish_w, 34.0));
+            self.discard.setFrame(rect(
+                row_x + start_w + finish_w + 2.0 * gap,
+                actions_y + 2.0,
+                discard_w,
+                30.0,
+            ));
+            actions_y + 34.0
         } else {
-            self.status
-                .place_centered(width / 2.0, elapsed_y + 40.0, width);
-            elapsed_y + 40.0 + 20.0 + 14.0
+            let row_w = width.min(240.0).round();
+            let row_x = ((width - row_w) / 2.0).round();
+            let discard_y = if width < 140.0 {
+                self.start.setFrame(rect(row_x, actions_y, row_w, 32.0));
+                self.finish
+                    .setFrame(rect(row_x, actions_y + 38.0, row_w, 28.0));
+                actions_y + 72.0
+            } else {
+                let half = ((row_w - 6.0) / 2.0).floor();
+                self.start.setFrame(rect(row_x, actions_y, half, 32.0));
+                self.finish
+                    .setFrame(rect(row_x + row_w - half, actions_y, half, 32.0));
+                actions_y + 32.0 + 6.0
+            };
+            self.discard.setFrame(rect(row_x, discard_y, row_w, 26.0));
+            discard_y + 26.0
         };
 
-        // Controls: 32pt Mint Start/Pause + Finish (8pt horizontal gap) → 8pt → 26pt Discard.
-        let row_w = width.min(240.0).round();
-        let row_x = ((width - row_w) / 2.0).round();
-        let discard_y = if compact {
-            self.start.setFrame(rect(row_x, actions_y, row_w, 32.0));
-            self.finish
-                .setFrame(rect(row_x, actions_y + 40.0, row_w, 28.0));
-            actions_y + 76.0
-        } else {
-            let half = ((row_w - 8.0) / 2.0).floor();
-            self.start.setFrame(rect(row_x, actions_y, half, 32.0));
-            self.finish
-                .setFrame(rect(row_x + row_w - half, actions_y, half, 32.0));
-            actions_y + 32.0 + 8.0
-        };
-        self.discard.setFrame(rect(row_x, discard_y, row_w, 26.0));
-
-        // History list inside translucent dark glass #0e1017 @ 0.56 inner wells (14pt above divider).
-        let divider_y = discard_y + 26.0 + 14.0;
+        // Band 4 — Footer / History (divider_y = 166.0 when single-row controls, locked to Pomodoro).
+        let divider_y = after_controls + 22.0;
         self.history_divider
             .setFrame(rect(0.0, divider_y, width, 1.0));
-        let heading_y = divider_y + 9.0;
+        let heading_y = divider_y + 12.0;
         self.history_title
             .setFrame(rect(0.0, heading_y, width, 18.0));
-        let clear_y = if width >= 152.0 {
-            heading_y - 3.0
+        let mut y = if self.clear.isHidden() {
+            heading_y + 20.0
         } else {
-            heading_y + 22.0
+            let clear_y = if width >= 152.0 {
+                heading_y - 3.0
+            } else {
+                heading_y + 22.0
+            };
+            let clear_width = 96.0_f64.min(width);
+            let clear_x = if width >= 152.0 {
+                width - clear_width
+            } else {
+                0.0
+            };
+            self.clear
+                .setFrame(rect(clear_x, clear_y, clear_width, 24.0));
+            clear_y + 30.0
         };
-        let clear_width = 96.0_f64.min(width);
-        let clear_x = if width >= 152.0 {
-            width - clear_width
-        } else {
-            0.0
-        };
-        self.clear
-            .setFrame(rect(clear_x, clear_y, clear_width, 24.0));
-        let mut y = clear_y + 31.0;
         y = place_note(&self.empty, width, y);
 
         let pad_x = if width < 140.0 { 7.0 } else { 10.0 };

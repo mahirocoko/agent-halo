@@ -1,11 +1,14 @@
 mod model;
 mod pet;
+pub mod shelf;
 mod views;
 
+pub use halo_design::motion;
 pub use model::{
     Action, Ambient, Board, PetPurpose, Pointer, Row, Section, ShellFinish, Surface, Tone,
 };
 pub use pet::PetView;
+pub use shelf::{DragEvent, ShelfView};
 pub use views::ActionButton;
 
 use std::cell::{Cell, RefCell};
@@ -63,6 +66,12 @@ pub struct Layout {
     /// Amount of board chrome that should be visible while the panel frame is animating.
     pub reveal: f64,
     pub hardware_notch: bool,
+    /// Previous surface during a tab-morph transition so the active dock pill slides smoothly.
+    pub from_surface: Option<Surface>,
+    /// Eased `0.0..=1.0` progress for the sliding dock pill (`1.0` when settled).
+    pub tab_progress: f64,
+    /// Trigger a GPU-composited fade/lift when a newly mounted route settles.
+    pub animate_mount: bool,
 }
 
 /// Stable main-thread view and its optional host-managed resize and activation callbacks.
@@ -195,12 +204,13 @@ pub struct ShellView {
     scroll: Retained<NSScrollView>,
     show_pet: Retained<ActionButton>,
     route_host: Retained<Canvas>,
-    routes: RefCell<[Option<RouteView>; 5]>,
+    routes: RefCell<[Option<RouteView>; 6]>,
     mounted: Cell<Option<Surface>>,
     mounted_size: Cell<NSSize>,
     surface: Rc<Cell<Surface>>,
     board: RefCell<Board>,
     ambient: RefCell<Option<Ambient>>,
+    file_tray_enabled: Cell<bool>,
     layout: Cell<Layout>,
     rendered_board_width: Cell<f64>,
 }
@@ -313,6 +323,7 @@ impl ShellView {
                     ActionButton::new(mtm, surface.title(), Some(surface.symbol()), move || {
                         action(Action::Select(surface));
                     });
+                button.set_hover_pill(true);
                 button.setAccessibilityIdentifier(Some(&NSString::from_str(surface.title())));
                 attach(&root, &button);
                 button
@@ -322,6 +333,7 @@ impl ShellView {
         let back = ActionButton::new(mtm, "Back", Some("chevron.left"), move || {
             back_action(Action::Back);
         });
+        back.set_hover_pill(true);
         back.tint(Some(&color(tokens::INK_PRIMARY, 1.0)));
         back.setHidden(true);
         attach(&root, &back);
@@ -329,6 +341,7 @@ impl ShellView {
         let close = ActionButton::new(mtm, "Close panel", Some("xmark"), move || {
             close_action(Action::Close);
         });
+        close.set_hover_pill(true);
         close.tint(Some(&color(tokens::INK_PRIMARY, 0.88)));
         attach(&root, &close);
 
@@ -393,6 +406,7 @@ impl ShellView {
             surface,
             board: RefCell::default(),
             ambient: RefCell::default(),
+            file_tray_enabled: Cell::new(false),
             layout: Cell::new(Layout {
                 size: NSSize::ZERO,
                 camera: NSSize::ZERO,
@@ -400,6 +414,9 @@ impl ShellView {
                 settled: true,
                 reveal: 0.0,
                 hardware_notch: false,
+                from_surface: None,
+                tab_progress: 1.0,
+                animate_mount: false,
             }),
             rendered_board_width: Cell::new(0.0),
         }
@@ -510,7 +527,7 @@ impl ShellView {
         }
     }
 
-    fn mount(&self, surface: Surface, route: RouteView, frame: NSRect) {
+    fn mount(&self, surface: Surface, route: RouteView, frame: NSRect, animate_mount: bool) {
         if self.mounted.get() != Some(surface) {
             self.unmount();
             self.route_host.setFrame(frame);
@@ -521,6 +538,13 @@ impl ShellView {
             (route.layout)(child_frame);
             self.route_host.setHidden(false);
             (route.active)(true);
+            if animate_mount {
+                halo_design::motion::animate_layer_reveal(
+                    &self.route_host,
+                    -5.0,
+                    halo_design::motion::DURATION_FADE_SECS,
+                );
+            }
         } else {
             self.route_host.setFrame(frame);
             if self.mounted_size.replace(frame.size) != frame.size {
@@ -560,6 +584,22 @@ impl ShellView {
         }
     }
 
+    pub fn refresh_power_appearance(&self) {
+        self.mask_key.set(None);
+        self.apply_layout(self.layout.get());
+    }
+
+    pub fn set_file_tray_enabled(&self, enabled: bool) {
+        if self.file_tray_enabled.replace(enabled) != enabled {
+            shelf::register_file_drag_types(&self.root, enabled);
+            self.apply_layout(self.layout.get());
+        }
+    }
+
+    pub fn on_drag(&self, handler: Option<Rc<dyn Fn(DragEvent)>>) {
+        self.root.on_drag(handler);
+    }
+
     pub fn apply_layout(&self, layout: Layout) {
         self.layout.set(layout);
         let size = layout.size;
@@ -568,7 +608,7 @@ impl ShellView {
         let route = self.routes.borrow()[surface.index()].clone();
         let custom = route.is_some();
         let setup = surface == Surface::Setup;
-        let finish = self.finish.get();
+        let finish = effective_finish(self.finish.get());
         let width = size.width;
         let height = size.height;
         let drawing_expanded = layout.expanded || layout.reveal > 0.0;
@@ -594,51 +634,74 @@ impl ShellView {
         let chrome_alpha = ((layout.reveal - 0.45) / 0.55).clamp(0.0, 1.0);
         let wide_dock = width >= WIDE_DOCK_THRESHOLD;
 
-        // Floating bottom pill dock geometry centered beneath the island/notch body.
-        let dock_y = (height - DOCK_HEIGHT).min(top_inset + body_h + DOCK_GAP);
+        // Floating bottom pill dock emerges gently downward from the island into resting position.
+        let dock_lift = (1.0 - chrome_alpha) * 6.0;
+        let dock_base_y = (height - DOCK_HEIGHT).min(top_inset + body_h + DOCK_GAP);
+        let dock_y = (dock_base_y - dock_lift).max(0.0);
         let tool_y = dock_y + (DOCK_HEIGHT - TOOL_DIAMETER) / 2.0;
         let tab_y = dock_y + (DOCK_HEIGHT - TAB_HEIGHT) / 2.0;
-        let (dock_rect, tab_frames, divider_x, gear_frame, back_frame, close_frame) = if setup {
-            let dock_w = SETUP_DOCK_WIDTH.min((width - 16.0).max(96.0));
-            let dock_x = (width - dock_w) / 2.0;
-            let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
-            let back = rect(dock_x + 5.0, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
-            let close = rect(
-                dock_x + dock_w - 5.0 - TOOL_DIAMETER,
-                tool_y,
-                TOOL_DIAMETER,
-                TOOL_DIAMETER,
-            );
-            (dock, [NSRect::ZERO; 4], None, NSRect::ZERO, back, close)
-        } else {
-            let tab_widths = if wide_dock {
-                TAB_WIDTHS
+        let tray_enabled = self.file_tray_enabled.get();
+        let (dock_rect, tab_frames, divider_x, tray_frame, gear_frame, back_frame, close_frame) =
+            if setup {
+                let dock_w = SETUP_DOCK_WIDTH.min((width - 16.0).max(96.0));
+                let dock_x = (width - dock_w) / 2.0;
+                let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
+                let back = rect(dock_x + 5.0, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
+                let close = rect(
+                    dock_x + dock_w - 5.0 - TOOL_DIAMETER,
+                    tool_y,
+                    TOOL_DIAMETER,
+                    TOOL_DIAMETER,
+                );
+                (
+                    dock,
+                    [NSRect::ZERO; 4],
+                    None,
+                    NSRect::ZERO,
+                    NSRect::ZERO,
+                    back,
+                    close,
+                )
             } else {
-                [COMPACT_TAB_WIDTH; 4]
+                let tab_widths = if wide_dock {
+                    TAB_WIDTHS
+                } else {
+                    [COMPACT_TAB_WIDTH; 4]
+                };
+                let tabs_w: f64 = tab_widths.iter().sum();
+                let divider_section_w = DOCK_DIVIDER_GAP * 2.0 + DOCK_DIVIDER_W;
+                let tools_w = if tray_enabled {
+                    TOOL_DIAMETER * 3.0 + DOCK_TOOL_GAP * 2.0
+                } else {
+                    TOOL_DIAMETER * 2.0 + DOCK_TOOL_GAP
+                };
+                let dock_w = DOCK_PAD_X * 2.0 + tabs_w + divider_section_w + tools_w;
+                let dock_x = (width - dock_w) / 2.0;
+                let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
+                let mut cursor = dock_x + DOCK_PAD_X;
+                let frames = tab_widths.map(|tab_w| {
+                    let frame = rect(cursor, tab_y, tab_w, TAB_HEIGHT);
+                    cursor += tab_w;
+                    frame
+                });
+                let div_x = cursor + DOCK_DIVIDER_GAP;
+                cursor += divider_section_w;
+                let tray = if tray_enabled {
+                    let f = rect(cursor, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
+                    cursor += TOOL_DIAMETER + DOCK_TOOL_GAP;
+                    f
+                } else {
+                    NSRect::ZERO
+                };
+                let gear = rect(cursor, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
+                let close = rect(
+                    cursor + TOOL_DIAMETER + DOCK_TOOL_GAP,
+                    tool_y,
+                    TOOL_DIAMETER,
+                    TOOL_DIAMETER,
+                );
+                (dock, frames, Some(div_x), tray, gear, NSRect::ZERO, close)
             };
-            let tabs_w: f64 = tab_widths.iter().sum();
-            let divider_section_w = DOCK_DIVIDER_GAP * 2.0 + DOCK_DIVIDER_W;
-            let tools_w = TOOL_DIAMETER * 2.0 + DOCK_TOOL_GAP;
-            let dock_w = DOCK_PAD_X * 2.0 + tabs_w + divider_section_w + tools_w;
-            let dock_x = (width - dock_w) / 2.0;
-            let dock = rect(dock_x, dock_y, dock_w, DOCK_HEIGHT);
-            let mut cursor = dock_x + DOCK_PAD_X;
-            let frames = tab_widths.map(|tab_w| {
-                let frame = rect(cursor, tab_y, tab_w, TAB_HEIGHT);
-                cursor += tab_w;
-                frame
-            });
-            let div_x = cursor + DOCK_DIVIDER_GAP;
-            cursor += divider_section_w;
-            let gear = rect(cursor, tool_y, TOOL_DIAMETER, TOOL_DIAMETER);
-            let close = rect(
-                cursor + TOOL_DIAMETER + DOCK_TOOL_GAP,
-                tool_y,
-                TOOL_DIAMETER,
-                TOOL_DIAMETER,
-            );
-            (dock, frames, Some(div_x), gear, NSRect::ZERO, close)
-        };
         let mask_dock =
             (chrome_visible && chrome_alpha > 0.001).then_some((dock_rect, chrome_alpha));
 
@@ -737,7 +800,26 @@ impl ShellView {
         // pitch-black top melting smoothly to 0.0 clear Liquid Glass below) or OLED Black notch,
         // plus the floating bottom pill dock highlights.
         let active_tab_frame = (!setup)
-            .then(|| tab_frames.get(surface.index()).copied())
+            .then(|| {
+                let target = tab_frames.get(surface.index()).copied();
+                if layout.tab_progress < 1.0
+                    && let Some(from_s) = layout.from_surface
+                    && from_s != surface
+                    && from_s.index() < 4
+                    && surface.index() < 4
+                    && let (Some(src), Some(dst)) =
+                        (tab_frames.get(from_s.index()).copied(), target)
+                {
+                    let t = layout.tab_progress.clamp(0.0, 1.0);
+                    return Some(rect(
+                        halo_design::motion::lerp(src.origin.x, dst.origin.x, t),
+                        halo_design::motion::lerp(src.origin.y, dst.origin.y, t),
+                        halo_design::motion::lerp(src.size.width, dst.size.width, t),
+                        halo_design::motion::lerp(src.size.height, dst.size.height, t),
+                    ));
+                }
+                target
+            })
             .flatten();
         let paint_expanded = layout.reveal > 0.01 && width > 2.0 && height > 2.0;
         self.chrome.paint(Box::new(move |_bounds| {
@@ -879,6 +961,14 @@ impl ShellView {
                         0.16 * chrome_alpha,
                     );
                 }
+                if tray_enabled {
+                    let tray_alpha = if surface == Surface::Tray { 0.22 } else { 0.10 };
+                    dp::draw_glass_capsule(
+                        tray_frame,
+                        tray_alpha * chrome_alpha,
+                        0.12 * chrome_alpha,
+                    );
+                }
                 dp::draw_glass_capsule(gear_frame, 0.10 * chrome_alpha, 0.12 * chrome_alpha);
             } else {
                 dp::draw_glass_capsule(back_frame, 0.10 * chrome_alpha, 0.12 * chrome_alpha);
@@ -963,13 +1053,30 @@ impl ShellView {
             gear.tint(Some(&color(tokens::INK_PRIMARY, 0.88)));
         }
 
+        // Opt-in File Tray circular button inside the floating dock (index 5 = Surface::Tray).
+        if let Some(tray_btn) = self.nav.get(5) {
+            tray_btn.setFrame(tray_frame);
+            tray_btn.setHidden(!chrome_visible || setup || !tray_enabled);
+            tray_btn.setAlphaValue(chrome_alpha);
+            let selected = surface == Surface::Tray;
+            tray_btn.setAccessibilitySelected(selected);
+            tray_btn.tint(Some(&color(
+                if selected {
+                    tokens::ACCENT_CODEX
+                } else {
+                    tokens::INK_PRIMARY
+                },
+                0.92,
+            )));
+        }
+
         self.close.setFrame(close_frame);
         self.close.setHidden(!chrome_visible);
         self.close.setAlphaValue(chrome_alpha);
 
         if layout.expanded && chrome_visible && layout.settled {
             if let Some(route) = route {
-                self.mount(surface, route, content_frame);
+                self.mount(surface, route, content_frame, layout.animate_mount);
             } else {
                 self.unmount();
             }
@@ -1297,5 +1404,45 @@ fn set_glass_corner_radius(view: &NSView, corner_radius: f64) {
     // SAFETY: Caller only passes a live `NSGlassEffectView` instance created by `new_native_glass_view`.
     unsafe {
         let _: () = msg_send![view, setCornerRadius: corner_radius];
+    }
+}
+
+fn effective_finish(requested: ShellFinish) -> ShellFinish {
+    if requested == ShellFinish::OledBlack {
+        return ShellFinish::OledBlack;
+    }
+    if should_force_oled_for_power_or_accessibility() {
+        ShellFinish::OledBlack
+    } else {
+        requested
+    }
+}
+
+fn should_force_oled_for_power_or_accessibility() -> bool {
+    // SAFETY: `NSProcessInfo.processInfo.isLowPowerModeEnabled` (macOS 12+) and
+    // `NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency` (macOS 10.10+)
+    // are read-only main-thread Objective-C boolean getters with no side effects.
+    unsafe {
+        let low_power = AnyClass::get(c"NSProcessInfo").is_some_and(|cls| {
+            let info: *mut objc2::runtime::AnyObject = msg_send![cls, processInfo];
+            if info.is_null() {
+                false
+            } else {
+                let enabled: Bool = msg_send![info, isLowPowerModeEnabled];
+                enabled.as_bool()
+            }
+        });
+        if low_power {
+            return true;
+        }
+        AnyClass::get(c"NSWorkspace").is_some_and(|cls| {
+            let ws: *mut objc2::runtime::AnyObject = msg_send![cls, sharedWorkspace];
+            if ws.is_null() {
+                false
+            } else {
+                let enabled: Bool = msg_send![ws, accessibilityDisplayShouldReduceTransparency];
+                enabled.as_bool()
+            }
+        })
     }
 }

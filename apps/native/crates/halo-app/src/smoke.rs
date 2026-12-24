@@ -303,6 +303,7 @@ fn exercise(
                     )?;
                     send_key(shell, "\u{1b}", 53)?;
                 }
+                Surface::Tray => {}
             }
         }
         Step::EscapedPanel => {
@@ -478,6 +479,10 @@ fn fixture(surface: Surface) -> Board {
                 ("Display", "Built-in Retina Display", "Primary"),
                 ("Pet", "Haloform · preview", "Ready"),
             ],
+        )],
+        Surface::Tray => vec![section(
+            "File Tray",
+            &[("Ready", "Drag files onto the notch", "Empty")],
         )],
     };
     Board {

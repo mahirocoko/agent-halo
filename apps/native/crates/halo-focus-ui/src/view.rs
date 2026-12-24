@@ -40,7 +40,7 @@ struct ExerciseRow {
 
 impl ExerciseRow {
     fn layout(&self, y: f64, width: f64) -> f64 {
-        if width < 186.0 {
+        if width < 152.0 {
             let row_h = 72.0;
             // SAFETY: AppKit's font weight is a process-lifetime constant.
             self.title
@@ -59,25 +59,22 @@ impl ExerciseRow {
             let row_h = 52.0;
             // SAFETY: AppKit's font weight is a process-lifetime constant.
             self.title
-                .setFont(Some(&NSFont::systemFontOfSize_weight(12.5, unsafe {
+                .setFont(Some(&NSFont::systemFontOfSize_weight(11.5, unsafe {
                     NSFontWeightSemibold
                 })));
             self.well.setFrame(rect(0.0, y, width, row_h));
-            let btn_w = 56.0_f64.min((width * 0.34).max(44.0));
+            let btn_w = 48.0;
+            let btn_x = width - 56.0;
             self.glyph
-                .setFrame(rect(12.0, (row_h - 18.0) / 2.0, 18.0, 18.0));
+                .setFrame(rect(10.0, (row_h - 16.0) / 2.0, 16.0, 16.0));
             self.title.setFrame(rect(
-                36.0,
-                (row_h - 18.0) / 2.0,
-                (width - 36.0 - btn_w - 14.0).max(0.0),
-                18.0,
+                32.0,
+                (row_h - 17.0) / 2.0,
+                (btn_x - 32.0 - 4.0).max(0.0),
+                17.0,
             ));
-            self.start.setFrame(rect(
-                width - btn_w - 10.0,
-                (row_h - 26.0) / 2.0,
-                btn_w,
-                26.0,
-            ));
+            self.start
+                .setFrame(rect(btn_x, (row_h - 26.0) / 2.0, btn_w, 26.0));
             y + row_h + 10.0
         }
     }
@@ -184,31 +181,15 @@ impl MoveCard {
         changed
     }
 
-    fn layout(&self, width: f64, available_height: Option<f64>) -> f64 {
-        self.icon.setFrame(rect(0.0, 9.0, 15.0, 15.0));
+    fn layout(&self, width: f64) -> f64 {
+        self.icon.setFrame(rect(0.0, 5.5, 15.0, 15.0));
         self.title
-            .setFrame(rect(21.0, 7.0, (width - 21.0).max(0.0), 19.0));
+            .setFrame(rect(21.0, 3.5, (width - 21.0).max(0.0), 19.0));
         let y = self.rows[0].layout(38.0, width);
-        let y = self.rows[1].layout(y, width);
-        // Each row already appends a 10pt gap; reach ends at `y - 10.0`.
-        let natural_pet_y = (y - 10.0) + 12.0;
-        let feedback_reserve = if self.feedback.isHidden() {
-            0.0
-        } else {
-            self.feedback
-                .cell()
-                .map_or(16.0, |cell| {
-                    cell.cellSizeForBounds(rect(0.0, 0.0, width, 10_000.0))
-                        .height
-                })
-                .max(16.0)
-                + 6.0
-        };
-        let pet_y = available_height.map_or(natural_pet_y, |height| {
-            (height - 6.0 - 32.0 - feedback_reserve).max(natural_pet_y)
-        });
-        self.show_pet.setFrame(rect(0.0, pet_y, width, 32.0));
-        place_note(&self.feedback, width, pet_y + 38.0) + 6.0
+        let after_rows = self.rows[1].layout(y, width);
+        let pet_y = if width >= 152.0 { 172.0 } else { after_rows };
+        self.show_pet.setFrame(rect(0.0, pet_y, width, 34.0));
+        place_note(&self.feedback, width, pet_y + 40.0) + 4.0
     }
 
     fn controls(&self) -> [&NSControl; 3] {
@@ -253,8 +234,8 @@ impl Board {
             let document = Canvas::new(mtm, None, 0.0);
             let viewport = scroll(mtm, &document);
             viewport.setAccessibilityIdentifier(Some(&NSString::from_str("focus-viewport")));
-            let pomodoro = PomodoroCard::new(mtm, action.clone(), relayout);
-            let stopwatch = StopwatchCard::new(mtm, action.clone());
+            let pomodoro = PomodoroCard::new(mtm, action.clone(), relayout.clone());
+            let stopwatch = StopwatchCard::new(mtm, action.clone(), relayout);
             let movement = MoveCard::new(mtm, action);
             for card in [&pomodoro.card, &stopwatch.card, &movement.card] {
                 document.addSubview(&card.backdrop);
@@ -377,11 +358,10 @@ impl Board {
             .map_or([size.width - GAP; 3], |columns| columns.widths);
         let [pomodoro, stopwatch, movement] =
             widths.map(|width| (width - 2.0 * CARD_INSET).max(0.0));
-        let card_body_height = columns.is_some().then_some((size.height - 14.0).max(0.0));
         let content = [
             self.pomodoro.layout(pomodoro),
             self.stopwatch.layout(stopwatch),
-            self.movement.layout(movement, card_body_height),
+            self.movement.layout(movement),
         ];
         let cards = [
             &self.pomodoro.card,
@@ -413,7 +393,7 @@ impl Board {
                     x += DIVIDER_WIDTH;
                 }
             } else {
-                let height = content_height + 10.0;
+                let height = content_height + 28.0;
                 card.arrange(rect(0.0, y, width, height), content_height, false);
                 y += height + GAP;
             }
@@ -567,6 +547,59 @@ impl FocusView {
         let movement_changed = board.movement.update(movement);
         if pomodoro_changed || stopwatch_changed || movement_changed {
             board.layout();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use halo_focus::FocusController;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSAccessibility, NSControl, NSView};
+
+    use super::FocusView;
+    use crate::MoveState;
+
+    fn find_control_enabled(view: &NSView, id: &str) -> Option<bool> {
+        if view
+            .accessibilityIdentifier()
+            .is_some_and(|value| value.to_string() == id)
+            && let Some(control) = view.downcast_ref::<NSControl>()
+        {
+            return Some(control.isEnabled());
+        }
+        for subview in view.subviews() {
+            if let Some(enabled) = find_control_enabled(&subview, id) {
+                return Some(enabled);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn update_enables_primary_focus_controls() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let focus = FocusView::new(mtm, Rc::new(|_| {}));
+        focus.update(
+            &FocusController::default(),
+            1_700_000_000_000,
+            &MoveState::Ready,
+        );
+        for id in [
+            "focus-pomodoro-start",
+            "focus-pomodoro-skip",
+            "focus-settings-toggle",
+            "focus-stopwatch-start",
+        ] {
+            assert_eq!(
+                find_control_enabled(focus.view(), id),
+                Some(true),
+                "control {id} should exist and be enabled"
+            );
         }
     }
 }

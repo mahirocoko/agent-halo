@@ -15,11 +15,12 @@ fn setup_edits_round_trip_through_the_shared_store() {
     assert_eq!(defaults.display_awake, AwakeMode::Off);
     assert_eq!(defaults.system_awake, AwakeMode::Agent);
     assert_eq!(defaults.battery, BatteryPreference::default());
-    assert_eq!(defaults.shell_finish, ShellFinish::DynamicGlass);
+    assert_eq!(defaults.shell_finish, ShellFinish::OledBlack);
     assert_eq!(defaults.pet, PetIdentity::HaloBot);
     assert_eq!(defaults.pet_size, PetSize::Large);
     assert!(defaults.completion_pet);
     assert!(!defaults.movement_offer);
+    assert!(!defaults.file_tray_enabled);
 
     let preference = DisplayPreference {
         id: "macos:27".into(),
@@ -156,20 +157,30 @@ fn display_automatic_is_an_explicit_reset_and_survives_import() {
 }
 
 #[test]
-fn shell_finish_defaults_to_dynamic_glass_and_persists() {
+fn shell_finish_defaults_to_oled_black_and_persists_dynamic_glass() {
     let temporary = tempfile::tempdir().unwrap();
     let directory = temporary.path().join("prefs");
     let store = Store::open(&directory).unwrap();
     let defaults = SetupSettings::read(&store).unwrap();
-    assert_eq!(defaults.shell_finish, ShellFinish::DynamicGlass);
+    assert_eq!(defaults.shell_finish, ShellFinish::OledBlack);
 
-    let oled = defaults
-        .save(&store, &PreferenceEdit::ShellFinish(ShellFinish::OledBlack))
+    let glass = defaults
+        .save(
+            &store,
+            &PreferenceEdit::ShellFinish(ShellFinish::DynamicGlass),
+        )
         .unwrap();
-    assert_eq!(oled.shell_finish, ShellFinish::OledBlack);
+    assert_eq!(glass.shell_finish, ShellFinish::DynamicGlass);
 
     let reopened = Store::open(&directory).unwrap();
     let reread = SetupSettings::read(&reopened).unwrap();
-    assert_eq!(reread.shell_finish, ShellFinish::OledBlack);
-    assert_eq!(reread, oled);
+    assert_eq!(reread.shell_finish, ShellFinish::DynamicGlass);
+    assert_eq!(reread, glass);
+
+    let tray_on = reread
+        .save(&reopened, &PreferenceEdit::FileTrayEnabled(true))
+        .unwrap();
+    assert!(tray_on.file_tray_enabled);
+    let tray_reread = SetupSettings::read(&Store::open(&directory).unwrap()).unwrap();
+    assert!(tray_reread.file_tray_enabled);
 }

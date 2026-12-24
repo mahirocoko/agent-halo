@@ -18,6 +18,12 @@ pub trait SystemBackend: Send + Sync + 'static {
     fn services(&self, owners: Vec<LocalServiceOwnerTarget>) -> LocalServicesSnapshot;
     fn http_evidence(&self) -> LocalServiceHttpSnapshot;
     fn usage(&self, provider: UsageProvider) -> Result<UsageSnapshot, String>;
+    fn ai_stats(
+        &self,
+        range: halo_system::ai_stats::StatsRange,
+    ) -> halo_system::ai_stats::LocalAiStats {
+        halo_system::ai_stats::read_local_ai_stats(range)
+    }
     fn control(&self, request: LocalServiceControlRequest) -> LocalServiceControlResult;
     /// Capture any host authorization on the main thread when the user confirms.
     /// The returned job performs the control on a worker.

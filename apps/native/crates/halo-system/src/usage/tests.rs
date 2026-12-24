@@ -128,6 +128,160 @@ fn antigravity_cli_malformed_output_cannot_enable_legacy_fallback() {
     .is_ok());
 }
 
+#[test]
+fn antigravity_cli_parses_direct_groups_and_data_groups_payloads() {
+    let groups = serde_json::json!([
+        {
+            "name": "Gemini Models",
+            "buckets": [
+                { "id": "gemini-5h", "remaining_fraction": 0.75, "reset_time": "2026-10-21T12:38:41Z" },
+                { "id": "gemini-weekly", "remaining_fraction": 0.5, "reset_time": null }
+            ]
+        },
+        {
+            "name": "Gemini 4 Argon",
+            "buckets": [
+                { "id": "3p-weekly", "remaining_fraction": 0.2, "reset_time": null }
+            ]
+        }
+    ]);
+    for payload in [
+        serde_json::json!({ "groups": groups.clone() }),
+        serde_json::json!({ "data": { "groups": groups } }),
+    ] {
+        let snapshot = parse_antigravity_cli_usage(&payload).unwrap();
+        assert_eq!(snapshot.lines.len(), 2);
+        let UsageMetricLine::Progress {
+            label,
+            used,
+            resets_at,
+            ..
+        } = &snapshot.lines[0]
+        else {
+            panic!("expected progress")
+        };
+        assert_eq!(label, "Gemini 5h");
+        assert!((used - 25.0).abs() < 0.000001);
+        assert_eq!(resets_at.as_deref(), Some("2026-10-21T12:38:41Z"));
+        let UsageMetricLine::Progress {
+            label,
+            used,
+            resets_at,
+            ..
+        } = &snapshot.lines[1]
+        else {
+            panic!("expected progress")
+        };
+        assert_eq!(label, "Gemini Weekly");
+        assert!((used - 50.0).abs() < 0.000001);
+        assert_eq!(resets_at.as_deref(), None);
+    }
+}
+
+#[test]
+fn antigravity_cli_rejects_malformed_direct_payloads_and_fails_closed() {
+    for payload in [
+        serde_json::json!({ "groups": "bad" }),
+        serde_json::json!({ "data": { "groups": null } }),
+        serde_json::json!({ "groups": [{}] }),
+        serde_json::json!({ "groups": [{ "name": "Gemini Models", "buckets": [null] }] }),
+        serde_json::json!({ "groups": [{ "name": "Gemini Models", "buckets": [{ "id": "gemini-5h" }] }] }),
+        serde_json::json!({ "groups": [{ "name": "Gemini Models", "buckets": [{ "id": "gemini-5h", "remaining_fraction": 0.5, "reset_time": "bad" }] }] }),
+        serde_json::json!({ "num_turns": 0, "groups": [] }),
+        serde_json::json!({ "command": { "name": "usage" }, "groups": [] }),
+    ] {
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        assert_eq!(
+            parse_antigravity_cli_output(&bytes).unwrap_err(),
+            AntigravityCliError::Unavailable
+        );
+    }
+}
+
+#[test]
+fn antigravity_cli_classifies_not_signed_in_vs_unavailable() {
+    for message in [
+        "Please sign in first",
+        "ERROR: Not signed in.",
+        "Authentication required to query usage",
+        "Please visit the URL to log in: https://example.com",
+    ] {
+        assert!(is_antigravity_cli_not_signed_in(message.as_bytes(), b""));
+        assert!(is_antigravity_cli_not_signed_in(b"", message.as_bytes()));
+        assert_eq!(
+            interpret_antigravity_cli_output(&AntigravityCliOutput {
+                success: false,
+                stdout: Some(Vec::new()),
+                stderr: message.as_bytes().to_vec(),
+            })
+            .unwrap_err(),
+            AntigravityCliError::NotSignedIn
+        );
+        assert_eq!(
+            interpret_antigravity_cli_output(&AntigravityCliOutput {
+                success: true,
+                stdout: Some(message.as_bytes().to_vec()),
+                stderr: Vec::new(),
+            })
+            .unwrap_err(),
+            AntigravityCliError::NotSignedIn
+        );
+    }
+
+    assert!(!is_antigravity_cli_not_signed_in(
+        b"network timeout",
+        b"503"
+    ));
+    assert_eq!(
+        interpret_antigravity_cli_output(&AntigravityCliOutput {
+            success: false,
+            stdout: Some(Vec::new()),
+            stderr: b"temporary backend error".to_vec(),
+        })
+        .unwrap_err(),
+        AntigravityCliError::Unavailable
+    );
+    assert_eq!(
+        interpret_antigravity_cli_output(&AntigravityCliOutput {
+            success: true,
+            stdout: Some(br#"{"groups":[{"name":"Gemini Models","buckets":[null]}]}"#.to_vec()),
+            stderr: Vec::new(),
+        })
+        .unwrap_err(),
+        AntigravityCliError::Unavailable
+    );
+    assert_eq!(
+        interpret_antigravity_cli_output(&AntigravityCliOutput {
+            success: true,
+            stdout: None,
+            stderr: Vec::new(),
+        })
+        .unwrap_err(),
+        AntigravityCliError::Unavailable
+    );
+}
+
+#[test]
+fn antigravity_cli_detects_unknown_command_fallback_errors() {
+    for message in [
+        "Error: unknown command \"usage\"",
+        "unknown flag: --json",
+        "flag provided but not defined: -json",
+        "Unrecognized subcommand 'usage'",
+    ] {
+        assert!(is_antigravity_cli_unknown_command(message.as_bytes(), b""));
+        assert!(is_antigravity_cli_unknown_command(b"", message.as_bytes()));
+    }
+    assert!(!is_antigravity_cli_unknown_command(
+        b"",
+        b"Not signed in. Run agy login."
+    ));
+    assert!(!is_antigravity_cli_unknown_command(
+        b"",
+        b"request timed out"
+    ));
+}
+
 fn claude_auth(access_token: &str, refresh_token: &str) -> ClaudeAuthState {
     ClaudeAuthState {
         credentials: ClaudeCredentialsFile {

@@ -11,9 +11,10 @@ use halo_ui::{
     Surface,
 };
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSControl, NSEvent, NSResponder, NSTextField, NSView, NSWorkspace,
+    NSAccessibility, NSControl, NSEvent, NSEventMask, NSEventType, NSResponder, NSTextField, NSView,
 };
 use objc2_foundation::{
     NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize, NSTimer, ns_string,
@@ -21,7 +22,13 @@ use objc2_foundation::{
 
 const HOVER_ENTER_SECONDS: f64 = 0.075;
 const HOVER_EXIT_SECONDS: f64 = 0.22;
-const ANIMATION: Duration = Duration::from_millis(270);
+
+#[derive(Clone, Copy)]
+enum TransitionKind {
+    Expand,
+    Collapse,
+    Morph,
+}
 
 type PetAction = Rc<dyn Fn(Action)>;
 
@@ -43,7 +50,7 @@ pub(crate) struct Shell {
     weak: Weak<Self>,
     preference: RefCell<Option<DisplayPreference>>,
     fallback: Cell<bool>,
-    boards: RefCell<[Board; 5]>,
+    boards: RefCell<[Board; 6]>,
     ambient: RefCell<Option<Ambient>>,
     pet_action: OnceCell<PetAction>,
     keyboard_requested: Cell<bool>,
@@ -51,8 +58,18 @@ pub(crate) struct Shell {
     hover_opened: Cell<bool>,
     hover_timer: RefCell<Option<Retained<NSTimer>>>,
     transition_timer: RefCell<Option<Retained<NSTimer>>>,
+    morphing: Cell<bool>,
+    hover_grace_frame: Cell<Option<NSRect>>,
+    outside_monitor: RefCell<Option<Retained<AnyObject>>>,
     reveal: Cell<f64>,
+    from_surface: Cell<Option<Surface>>,
     setup_origin: Cell<Surface>,
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        clear_monitor(&self.outside_monitor);
+    }
 }
 
 impl Shell {
@@ -125,7 +142,11 @@ impl Shell {
                 hover_opened: Cell::new(false),
                 hover_timer: RefCell::default(),
                 transition_timer: RefCell::default(),
+                morphing: Cell::new(false),
+                hover_grace_frame: Cell::new(None),
+                outside_monitor: RefCell::default(),
                 reveal: Cell::new(0.0),
+                from_surface: Cell::new(None),
                 setup_origin: Cell::new(Surface::Usage),
             }
         })
@@ -151,8 +172,9 @@ impl Shell {
             .set(selected.is_some_and(|(_, fallback)| fallback));
         let selected = selected.map(|(screen, _)| screen.clone());
         if *self.display.borrow() != selected {
+            self.clear_hover_grace();
             self.display.replace(selected);
-            self.transition(false);
+            self.transition(false, TransitionKind::Morph);
             self.place_pet();
         }
         if self.display.borrow().is_some() {
@@ -160,6 +182,7 @@ impl Shell {
                 self.notch.orderFrontRegardless();
             }
         } else {
+            self.clear_hover_grace();
             self.view.unmount();
             self.notch.orderOut(None);
             if let Some(prototype) = &self.prototype {
@@ -170,6 +193,8 @@ impl Shell {
 
     pub(crate) fn space_changed(&self) {
         clear_timer(&self.hover_timer);
+        self.morphing.set(false);
+        self.clear_hover_grace();
         self.hover_suppressed.set(false);
         if self.expanded.get() && !self.notch.isKeyWindow() {
             self.set_expanded(false, false);
@@ -189,12 +214,23 @@ impl Shell {
         self.ambient.replace(ambient.clone());
         self.view.apply_ambient(ambient);
         if width_changed && !self.expanded.get() {
-            self.transition(false);
+            self.transition(true, TransitionKind::Morph);
         }
     }
 
     pub(crate) fn set_finish(&self, finish: halo_ui::ShellFinish) {
         self.view.set_finish(finish);
+    }
+
+    pub(crate) fn refresh_power_appearance(&self) {
+        self.view.refresh_power_appearance();
+    }
+
+    pub(crate) fn set_file_tray_enabled(&self, enabled: bool) {
+        self.view.set_file_tray_enabled(enabled);
+        if !enabled && self.surface.get() == Surface::Tray {
+            self.handle(Action::Select(Surface::Usage));
+        }
     }
 
     fn sync_board(&self) {
@@ -216,8 +252,21 @@ impl Shell {
                     self.view.unmount();
                     self.sync_board();
                     if self.expanded.get() {
-                        self.transition(true);
+                        clear_timer(&self.hover_timer);
+                        self.clear_hover_grace();
+                        if !self.notch.isKeyWindow()
+                            && !self.keyboard_requested.get()
+                            && self.pointer_inside()
+                        {
+                            let old_frame = self.notch.frame();
+                            if old_frame.size.width > 0.0 && old_frame.size.height > 0.0 {
+                                self.hover_grace_frame.set(Some(grace_rect_from(old_frame)));
+                            }
+                        }
+                        self.from_surface.set(Some(previous));
+                        self.transition(true, TransitionKind::Morph);
                     } else {
+                        self.from_surface.set(None);
                         self.set_expanded(true, false);
                     }
                 } else if !self.expanded.get() {
@@ -274,6 +323,8 @@ impl Shell {
     pub(crate) fn cleanup(&self) {
         clear_timer(&self.hover_timer);
         clear_timer(&self.transition_timer);
+        self.morphing.set(false);
+        self.clear_hover_grace();
         self.view.unmount();
         self.notch.orderOut(None);
         if let Some(prototype) = &self.prototype {
@@ -281,13 +332,69 @@ impl Shell {
         }
     }
 
+    fn clear_hover_grace(&self) {
+        self.hover_grace_frame.set(None);
+        clear_monitor(&self.outside_monitor);
+    }
+
+    fn arm_outside_monitor(&self) {
+        if self.forced_pointer.is_some() || self.outside_monitor.borrow().is_some() {
+            return;
+        }
+        let weak = self.weak.clone();
+        let handler = RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            if !shell.expanded.get() || shell.notch.isKeyWindow() {
+                shell.clear_hover_grace();
+                return;
+            }
+            // SAFETY: AppKit supplies a live NSEvent for the duration of the monitor callback.
+            let kind = unsafe { event.as_ref() }.r#type();
+            match kind {
+                NSEventType::LeftMouseDown | NSEventType::RightMouseDown => {
+                    if !shell.pointer_inside() {
+                        shell.clear_hover_grace();
+                        shell.set_expanded(false, false);
+                    }
+                }
+                NSEventType::MouseMoved => {
+                    if shell.pointer_inside() {
+                        shell.clear_hover_grace();
+                    } else if !shell.pointer_in_grace_zone() {
+                        shell.clear_hover_grace();
+                        shell.pointer(Pointer::Exited);
+                    }
+                }
+                _ => {}
+            }
+        });
+        let mask =
+            NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::MouseMoved;
+        let monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &handler);
+        self.outside_monitor.replace(monitor);
+    }
+
     pub(crate) fn pointer(&self, event: Pointer) {
         clear_timer(&self.hover_timer);
+        if event == Pointer::Entered && self.expanded.get() {
+            self.clear_hover_grace();
+        }
         if event == Pointer::Exited && !self.pointer_inside() {
             self.hover_suppressed.set(false);
         }
         if self.notch.isKeyWindow() || self.keyboard_requested.get() {
             return;
+        }
+        if event == Pointer::Exited {
+            if self.morphing.get() {
+                return;
+            }
+            if self.expanded.get() && self.pointer_in_grace_zone() {
+                self.arm_outside_monitor();
+                return;
+            }
         }
         let opening = event == Pointer::Entered;
         if opening == self.expanded.get() || (opening && self.hover_suppressed.get()) {
@@ -313,34 +420,50 @@ impl Shell {
         })));
     }
 
-    fn pointer_inside(&self) -> bool {
-        let location = match &self.forced_pointer {
+    fn pointer_location(&self) -> Option<NSPoint> {
+        match &self.forced_pointer {
             Some(pointer) => pointer.get(),
             None => Some(NSEvent::mouseLocation()),
-        };
-        let frame = self.notch.frame();
-        location.is_some_and(|point| {
-            self.notch.isVisible()
-                && point.x >= frame.origin.x
-                && point.x < frame.origin.x + frame.size.width
-                && point.y >= frame.origin.y
-                && point.y < frame.origin.y + frame.size.height
-        })
+        }
+    }
+
+    fn pointer_inside(&self) -> bool {
+        self.notch.isVisible()
+            && self
+                .pointer_location()
+                .is_some_and(|point| rect_contains(self.notch.frame(), point))
+    }
+
+    fn pointer_in_grace_zone(&self) -> bool {
+        self.hover_grace_frame
+            .get()
+            .zip(self.pointer_location())
+            .is_some_and(|(frame, point)| rect_contains(frame, point))
     }
 
     fn set_expanded(&self, expanded: bool, keyboard: bool) {
         clear_timer(&self.hover_timer);
         if !expanded {
+            self.morphing.set(false);
+            self.clear_hover_grace();
             self.view.unmount();
             self.hover_opened.set(false);
             self.keyboard_requested.set(false);
             self.notch.end_keyboard_navigation();
         } else if keyboard {
+            self.clear_hover_grace();
             self.hover_opened.set(false);
             self.keyboard_requested.set(true);
         }
         if self.expanded.replace(expanded) != expanded {
-            self.transition(true);
+            self.transition(
+                true,
+                if expanded {
+                    TransitionKind::Expand
+                } else {
+                    TransitionKind::Collapse
+                },
+            );
         } else if keyboard && self.reveal.get() >= 1.0 {
             self.finish_keyboard_entry();
         }
@@ -373,8 +496,42 @@ impl Shell {
         }
     }
 
-    fn transition(&self, animate: bool) {
+    fn finish_transition_hover(&self, kind: TransitionKind) {
+        if !self.expanded.get() && !self.pointer_inside() {
+            self.hover_suppressed.set(false);
+        }
+        match kind {
+            TransitionKind::Expand => {
+                if self.hover_opened.get()
+                    && self.expanded.get()
+                    && !self.pointer_inside()
+                    && !self.notch.isKeyWindow()
+                {
+                    // A pointer may leave the newly sized tracking area before AppKit delivers exit.
+                    self.pointer(Pointer::Exited);
+                }
+            }
+            TransitionKind::Morph => {
+                if self.expanded.get() {
+                    if self.pointer_inside() || self.notch.isKeyWindow() {
+                        self.clear_hover_grace();
+                    } else if self.pointer_in_grace_zone() {
+                        self.arm_outside_monitor();
+                    } else if self.hover_grace_frame.get().is_some() {
+                        self.clear_hover_grace();
+                        self.pointer(Pointer::Exited);
+                    }
+                }
+            }
+            TransitionKind::Collapse => {
+                self.clear_hover_grace();
+            }
+        }
+    }
+
+    fn transition(&self, animate: bool, kind: TransitionKind) {
         clear_timer(&self.transition_timer);
+        self.morphing.set(false);
         let Some(display) = self.display.borrow().clone() else {
             return;
         };
@@ -382,14 +539,31 @@ impl Shell {
         let target_reveal = f64::from(self.expanded.get());
         let from = self.notch.frame().size;
         let from_reveal = self.reveal.get();
-        let reduce_motion = objc2::available!(macos = 10.12)
-            && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        if !animate || reduce_motion || from == target {
-            self.apply_frame(&display, target, target_reveal, true);
+        let reduce_motion = halo_ui::motion::should_reduce_motion();
+        let from_surface = if matches!(kind, TransitionKind::Morph) {
+            self.from_surface.get()
+        } else {
+            self.from_surface.set(None);
+            None
+        };
+        let tab_sliding = from_surface.is_some_and(|prev| prev != self.surface.get());
+        if !animate || reduce_motion || (from == target && !tab_sliding) {
+            self.from_surface.set(None);
+            self.apply_frame(&display, target, target_reveal, true, None, 1.0, false);
             self.finish_keyboard_entry();
+            self.finish_transition_hover(kind);
             return;
         }
 
+        let duration_ms = match kind {
+            TransitionKind::Expand => halo_ui::motion::DURATION_EXPAND_MS,
+            TransitionKind::Collapse => halo_ui::motion::DURATION_COLLAPSE_MS,
+            TransitionKind::Morph => halo_ui::motion::DURATION_MORPH_MS,
+        };
+        let duration = Duration::from_millis(duration_ms);
+        let min_w = display.notch_width.min(from.width).min(target.width);
+        let min_h = display.notch_height.min(from.height).min(target.height);
+        self.morphing.set(matches!(kind, TransitionKind::Morph));
         let weak = self.weak.clone();
         let start = Instant::now();
         self.transition_timer
@@ -398,31 +572,59 @@ impl Shell {
                     timer.invalidate();
                     return;
                 };
-                let time = (start.elapsed().as_secs_f64() / ANIMATION.as_secs_f64()).min(1.0);
-                let easing = 1.0 - (1.0 - time).powi(3);
-                let width = from.width + (target.width - from.width) * easing;
-                let height = from.height + (target.height - from.height) * easing;
-                let reveal = from_reveal + (target_reveal - from_reveal) * easing;
-                shell.apply_frame(&display, NSSize::new(width, height), reveal, time == 1.0);
+                let time = (start.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
+                let progress = match kind {
+                    TransitionKind::Expand => halo_ui::motion::spring_expand(time),
+                    TransitionKind::Collapse => halo_ui::motion::ease_collapse(time),
+                    TransitionKind::Morph => halo_ui::motion::ease_morph(time),
+                };
+                let width = halo_ui::motion::lerp(from.width, target.width, progress)
+                    .clamp(min_w, display.frame.size.width);
+                let height = halo_ui::motion::lerp(from.height, target.height, progress)
+                    .clamp(min_h, display.frame.size.height);
+                let reveal =
+                    halo_ui::motion::lerp(from_reveal, target_reveal, progress).clamp(0.0, 1.0);
+                let tab_progress = halo_ui::motion::ease_morph(time);
                 if time == 1.0 {
                     timer.invalidate();
+                    shell.morphing.set(false);
+                    shell.from_surface.set(None);
+                    shell.apply_frame(
+                        &display,
+                        target,
+                        target_reveal,
+                        true,
+                        None,
+                        1.0,
+                        !reduce_motion,
+                    );
                     shell.finish_keyboard_entry();
-                    if !shell.expanded.get() && !shell.pointer_inside() {
-                        shell.hover_suppressed.set(false);
-                    }
-                    if shell.hover_opened.get()
-                        && shell.expanded.get()
-                        && !shell.pointer_inside()
-                        && !shell.notch.isKeyWindow()
-                    {
-                        // A pointer may leave the newly sized tracking area before AppKit delivers exit.
-                        shell.pointer(Pointer::Exited);
-                    }
+                    shell.finish_transition_hover(kind);
+                } else {
+                    shell.apply_frame(
+                        &display,
+                        NSSize::new(width, height),
+                        reveal,
+                        false,
+                        from_surface,
+                        tab_progress,
+                        false,
+                    );
                 }
             })));
     }
 
-    fn apply_frame(&self, display: &Display, size: NSSize, reveal: f64, settled: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn apply_frame(
+        &self,
+        display: &Display,
+        size: NSSize,
+        reveal: f64,
+        settled: bool,
+        from_surface: Option<Surface>,
+        tab_progress: f64,
+        animate_mount: bool,
+    ) {
         let frame = display.notch_frame(size.width, size.height);
         self.reveal.set(reveal);
         self.notch.setFrame_display(frame, false);
@@ -433,12 +635,16 @@ impl Shell {
             settled,
             reveal,
             hardware_notch: display.has_hardware_notch,
+            from_surface,
+            tab_progress,
+            animate_mount,
         });
         self.notch.displayIfNeeded();
     }
 
     fn finish_keyboard_entry(&self) {
         if self.keyboard_requested.replace(false) && self.expanded.get() {
+            self.clear_hover_grace();
             self.notch.begin_keyboard_navigation();
             self.focus_selected_tab();
         }
@@ -594,6 +800,7 @@ fn disconnected_board(surface: Surface) -> Board {
         Surface::Runtime => "Process metrics are disconnected.",
         Surface::Services => "Service discovery is disconnected.",
         Surface::Setup => "Local settings are disconnected.",
+        Surface::Tray => "File tray is opt-in under Setup → Display.",
     };
     Board {
         summary: summary.to_owned(),
@@ -621,5 +828,74 @@ pub(crate) fn timer(
 fn clear_timer(timer: &RefCell<Option<Retained<NSTimer>>>) {
     if let Some(timer) = timer.take() {
         timer.invalidate();
+    }
+}
+
+fn clear_monitor(slot: &RefCell<Option<Retained<AnyObject>>>) {
+    let monitor = slot.borrow_mut().take();
+    if let Some(monitor) = monitor {
+        // SAFETY: `monitor` was returned by `NSEvent::addGlobalMonitorForEventsMatchingMask_handler`
+        // and removed at most once after taking ownership out of the `RefCell`.
+        unsafe { NSEvent::removeMonitor(&monitor) };
+    }
+}
+
+fn rect_contains(frame: NSRect, point: NSPoint) -> bool {
+    point.x >= frame.origin.x
+        && point.x < frame.origin.x + frame.size.width
+        && point.y >= frame.origin.y
+        && point.y < frame.origin.y + frame.size.height
+}
+
+/// Extend a Cocoa bottom-left screen rect by 12pt left, right, and bottom (leaving top anchored).
+fn grace_rect_from(frame: NSRect) -> NSRect {
+    NSRect::new(
+        NSPoint::new(frame.origin.x - 12.0, frame.origin.y - 12.0),
+        NSSize::new(frame.size.width + 24.0, frame.size.height + 12.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rect_contains_uses_half_open_cocoa_bounds() {
+        let frame = NSRect::new(NSPoint::new(100.0, 200.0), NSSize::new(780.0, 292.0));
+        assert!(rect_contains(frame, NSPoint::new(100.0, 200.0)));
+        assert!(rect_contains(frame, NSPoint::new(500.0, 491.9)));
+        assert!(!rect_contains(frame, NSPoint::new(880.0, 300.0)));
+        assert!(!rect_contains(frame, NSPoint::new(500.0, 492.0)));
+        assert!(!rect_contains(frame, NSPoint::new(99.9, 300.0)));
+        assert!(!rect_contains(frame, NSPoint::new(500.0, 199.9)));
+    }
+
+    #[test]
+    fn grace_rect_keeps_old_bottom_dock_cursor_inside_after_tab_shrink() {
+        // Cocoa screen coordinates: screen top is y=1000, Setup (456pt) spans y=544..1000,
+        // Usage (292pt) shrinks upward to span y=708..1000.
+        let setup_frame = NSRect::new(NSPoint::new(300.0, 544.0), NSSize::new(780.0, 456.0));
+        let usage_frame = NSRect::new(NSPoint::new(300.0, 708.0), NSSize::new(780.0, 292.0));
+        let grace = grace_rect_from(setup_frame);
+
+        // Cursor that clicked the old bottom dock (y=560) is outside Usage but inside grace.
+        let old_dock_cursor = NSPoint::new(690.0, 560.0);
+        assert!(!rect_contains(usage_frame, old_dock_cursor));
+        assert!(rect_contains(grace, old_dock_cursor));
+
+        // 12pt cushion on left, right, and bottom; top stays flush at y=1000.
+        assert!(rect_contains(grace, NSPoint::new(289.0, 533.0)));
+        assert!(rect_contains(grace, NSPoint::new(1091.0, 533.0)));
+        assert!(!rect_contains(grace, NSPoint::new(690.0, 531.5)));
+        assert!(!rect_contains(grace, NSPoint::new(690.0, 1000.0)));
+
+        // Negative-origin external display coordinates (screen left of & below primary).
+        let ext_setup = NSRect::new(NSPoint::new(-1920.0, -400.0), NSSize::new(780.0, 456.0));
+        let ext_usage = NSRect::new(NSPoint::new(-1920.0, -236.0), NSSize::new(780.0, 292.0));
+        let ext_grace = grace_rect_from(ext_setup);
+        let ext_cursor = NSPoint::new(-1530.0, -384.0);
+        assert!(!rect_contains(ext_usage, ext_cursor));
+        assert!(rect_contains(ext_grace, ext_cursor));
+        assert!(!rect_contains(ext_grace, NSPoint::new(-1530.0, -412.5)));
     }
 }

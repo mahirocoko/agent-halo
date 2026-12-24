@@ -8,11 +8,12 @@ Zero WebView, zero Node runtime, and zero background bridge daemon.
 
 | Tab | What it does |
 | --- | --- |
-| **Focus** | Resizable 3-card board with **Pomodoro** timer, **Stopwatch** with session history, and **Movement Break** (Squat & Overhead Reach via on-device AVFoundation + Vision) |
-| **Usage** | Quota & rate-limit dashboard for **Codex**, **Antigravity**, **Claude Code**, and **Cursor** with cached snapshots, provider visibility toggles, and resizable cards |
-| **Runtime** | Standalone macOS (`libproc`) process discovery and CPU / memory pressure monitoring for official agent hosts |
+| **Focus** | Compact `332pt` resizable 3-card board with interactive scrubbable **Time Tape Pomodoro** (`1–120m` drag/scroll + haptics), progressive-disclosure **Stopwatch** with history, and compact **Movement Break** (`Squat` & `Overhead Reach` via on-device AVFoundation + Vision) |
+| **Usage** | Compact `292pt` quota & rate-limit ring deck for **Codex**, **Antigravity**, **Claude Code**, and **Cursor** with Quota Pace Bars, click-to-detail view, zero-scroll horizontal Settings, and offline local **AI Receipt** (`[ Quota | Receipt ]`) |
+| **Runtime** | Standalone macOS (`libproc`) process discovery and CPU / memory pressure monitoring for official agent hosts, feeding priority **Ambient Live Wings** when collapsed |
 | **Services** | Local listening port inventory, web frontend detection, and confirmed `Stop` / `Force kill` controls with fail-closed protection for official agent hosts |
-| **Setup** | **Permissions** (Camera & Notifications), **Pet** (Halo Bot / Haloform loadout & passive Floating Pet preview), and **Display** (Target display, Keep display/system awake `On / Agent / Off`, Low-battery sleep, Closed-lid test) |
+| **Setup** | **Permissions** (Camera & Notifications), **Pet** (Halo Bot / Haloform loadout & passive Floating Pet preview), and **Display** (Target display, lean **OLED Black** default with Low Power Mode / Reduce Transparency fallback, Keep display/system awake `On / Agent / Off`, ephemeral **Timed Stay Awake** `30m / 1h / 2h`, Low-battery sleep, Closed-lid test, and opt-in **File Tray** toggle) |
+| **Tray** | Opt-in (`agent-halo.file-tray-enabled`, default off) `240pt` Notch File Tray for drag-in staging, drag-out to apps, `Copy Path`, `Copy All Paths`, and background `Zip to Desktop` |
 
 ## Requirements
 
