@@ -34,4 +34,4 @@ pnpm desktop:install
 | **Usage** | Quota & rate-limit tracking for Codex, Antigravity, Claude Code, and Cursor with cached snapshots, visibility toggles, and resizable cards |
 | **Runtime** | Standalone macOS process discovery and CPU/memory pressure monitoring for official agent hosts |
 | **Services** | Local listening port inventory, web frontend detection, and confirmed Stop/Force controls protecting official agent hosts |
-| **Setup** | Camera & notification permissions, Halo Bot / Floating Pet preview and customization, Target display, Keep display/system awake (`On` / `Agent` / `Off`), Low-battery sleep, and Closed-lid test |
+| **Setup** | Camera & notification permissions, Halo Bot / Floating Pet preview and customization, Target display, Keep display/system awake (`On` / `Agent` / `Off`), automatic sleep at 15% or less on battery, optional one-shot Low-battery sleep, and Closed-lid test |

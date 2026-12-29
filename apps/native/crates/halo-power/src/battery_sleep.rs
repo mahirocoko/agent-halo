@@ -1,15 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const BATTERY_SLEEP_PREFERENCE_FILE: &str = "battery-sleep-preference.json";
 pub const DEFAULT_BATTERY_SLEEP_THRESHOLD_PERCENT: u8 = 10;
+pub const CRITICAL_BATTERY_PERCENT: u8 = 15;
 const ARM_GUARD_FILE: &str = "battery-sleep-arm-in-progress";
+const CRITICAL_EPISODE_FILE: &str = "critical-battery-episode.json";
 const ARM_INTERRUPTED: &str = "A battery sleep arm was interrupted. Save Off before arming again";
+const SLEEP_EVIDENCE_RETRIES: u8 = 3;
 
 fn default_threshold_percent() -> u8 {
     DEFAULT_BATTERY_SLEEP_THRESHOLD_PERCENT
@@ -45,6 +49,8 @@ pub struct BatterySleepStatus {
     pub error: Option<String>,
     pub battery_level: Option<u8>,
     pub is_battery_powered: Option<bool>,
+    #[serde(default)]
+    pub waiting_for_recharge: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,12 +81,20 @@ pub trait PowerSourceProvider: Send + Sync {
 }
 
 pub trait SleepRequester: Send + Sync {
+    fn has_sleep_override(&self) -> bool {
+        false
+    }
+
     fn prepare_sleep(&self) -> bool {
         true
     }
 
     fn sleep_epoch(&self) -> Option<(i64, i32)> {
         Some((0, 0))
+    }
+
+    fn sleep_clocks(&self) -> Option<SleepClocks> {
+        None
     }
 
     fn schedule_retry(&self, _callback: Box<dyn FnOnce() + Send>) {}
@@ -94,6 +108,14 @@ pub trait PreferenceStore: Send + Sync {
     fn disarm(&self) -> Result<(), String>;
     fn read_threshold(&self) -> Result<u8, String>;
     fn write_threshold(&self, threshold_percent: u8) -> Result<(), String>;
+
+    fn read_critical_episode(&self) -> Result<CriticalEpisode, String> {
+        Ok(CriticalEpisode::Ready)
+    }
+
+    fn write_critical_episode(&self, _episode: CriticalEpisode) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub trait NotificationController: Send + Sync {
@@ -104,6 +126,7 @@ pub trait NotificationController: Send + Sync {
 pub struct DiskPreferenceStore {
     path: PathBuf,
     arm_guard: PathBuf,
+    critical_episode: PathBuf,
     #[cfg(test)]
     inject_error: Option<InjectWriteError>,
 }
@@ -123,6 +146,7 @@ impl DiskPreferenceStore {
         Self {
             path: config_dir.join(BATTERY_SLEEP_PREFERENCE_FILE),
             arm_guard: config_dir.join(ARM_GUARD_FILE),
+            critical_episode: config_dir.join(CRITICAL_EPISODE_FILE),
             #[cfg(test)]
             inject_error: None,
         }
@@ -141,6 +165,46 @@ impl DiskPreferenceStore {
 }
 
 impl PreferenceStore for DiskPreferenceStore {
+    fn read_critical_episode(&self) -> Result<CriticalEpisode, String> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = match options.open(&self.critical_episode) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(CriticalEpisode::Ready);
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not open critical battery sleep state: {error}"
+                ));
+            }
+        };
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            return Err("Critical battery sleep state is not a regular file".to_string());
+        }
+        let mut contents = Vec::new();
+        file.take(513)
+            .read_to_end(&mut contents)
+            .map_err(|error| format!("Could not read critical battery sleep state: {error}"))?;
+        if contents.len() > 512 {
+            return Err("Critical battery sleep state is too large".to_string());
+        }
+        serde_json::from_slice(&contents)
+            .map_err(|error| format!("Could not read critical battery sleep state: {error}"))
+    }
+
+    fn write_critical_episode(&self, episode: CriticalEpisode) -> Result<(), String> {
+        let contents = serde_json::to_vec(&episode)
+            .map_err(|error| format!("Could not encode critical battery sleep state: {error}"))?;
+        self.write_synced(&self.critical_episode, &contents)
+            .map_err(|error| format!("Could not save critical battery sleep state: {error}"))
+    }
+
     fn read_armed(&self) -> Result<bool, String> {
         match fs::symlink_metadata(&self.arm_guard) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -302,10 +366,127 @@ struct BatterySleepEngineInner {
     armed: bool,
     threshold_percent: u8,
     threshold_save_uncertain: bool,
-    sleep_pending: bool,
-    sleep_epoch: Option<(i64, i32)>,
-    retry_scheduled: bool,
+    monitoring: bool,
+    last_supported: bool,
+    critical_episode: CriticalEpisode,
+    pending: Option<PendingSleep>,
     error: Option<String>,
+    critical_error: Option<String>,
+    power_error: Option<String>,
+    sleep_error: Option<String>,
+}
+
+#[derive(Debug)]
+struct PendingSleep {
+    custom_threshold: Option<u8>,
+    restoration: SleepEvidence,
+    restoration_state: RestorationState,
+    evidence_retries: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestorationState {
+    NotNeeded,
+    Pending,
+    Complete,
+}
+
+/// Machine-local runtime state. This is stored separately from the optional preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CriticalEpisode {
+    Ready,
+    Restoring(SleepEvidence),
+    RecoveredDuringRestore(SleepEvidence),
+    Requesting(SleepEvidence),
+    Handled,
+}
+
+impl CriticalEpisode {
+    fn sleep_evidence(self) -> Option<SleepEvidence> {
+        if let Self::Requesting(evidence) = self {
+            Some(evidence)
+        } else {
+            self.restoration_evidence()
+        }
+    }
+
+    fn restoration_evidence(self) -> Option<SleepEvidence> {
+        match self {
+            Self::Restoring(evidence) | Self::RecoveredDuringRestore(evidence) => Some(evidence),
+            _ => None,
+        }
+    }
+
+    fn recovery_evidence(self) -> Option<SleepEvidence> {
+        if let Self::RecoveredDuringRestore(evidence) = self {
+            Some(evidence)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepEvidence {
+    epoch: Option<(i64, i32)>,
+    observed_at: Option<(i64, i32)>,
+    #[serde(default)]
+    clocks: Option<SleepClocks>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepClocks {
+    boot: [u8; 16],
+    continuous_ns: u64,
+    awake_ns: u64,
+}
+
+impl SleepClocks {
+    fn suspended_since(self, before: Self) -> Option<bool> {
+        let continuous = self.continuous_ns.checked_sub(before.continuous_ns)?;
+        let awake = self.awake_ns.checked_sub(before.awake_ns)?;
+        // Allow for clock sampling jitter when comparing elapsed intervals.
+        Some(continuous.saturating_sub(awake) >= 250_000_000)
+    }
+}
+
+impl SleepEvidence {
+    fn capture(requester: &dyn SleepRequester) -> Self {
+        let observed_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|time| {
+                Some((
+                    i64::try_from(time.as_secs()).ok()?,
+                    time.subsec_micros() as i32,
+                ))
+            });
+        Self {
+            epoch: requester
+                .sleep_epoch()
+                .filter(|&(seconds, micros)| seconds >= 0 && (0..1_000_000).contains(&micros)),
+            observed_at,
+            clocks: requester.sleep_clocks(),
+        }
+    }
+
+    fn slept_since(self, current: Self) -> Option<bool> {
+        let suspended = match (self.clocks, current.clocks) {
+            (Some(before), Some(after)) if before.boot != after.boot => return Some(false),
+            (Some(before), Some(after)) => after.suspended_since(before),
+            _ => None,
+        };
+        if suspended == Some(true) {
+            return suspended;
+        }
+        // An equal or reset kernel timestamp does not establish a new sleep.
+        let timestamp = current
+            .epoch
+            .zip(self.epoch.or(self.observed_at))
+            .map(|(after, before)| after > before);
+        timestamp.or(suspended)
+    }
 }
 
 impl Default for BatterySleepEngineInner {
@@ -314,10 +495,14 @@ impl Default for BatterySleepEngineInner {
             armed: false,
             threshold_percent: default_threshold_percent(),
             threshold_save_uncertain: false,
-            sleep_pending: false,
-            sleep_epoch: None,
-            retry_scheduled: false,
+            monitoring: false,
+            last_supported: false,
+            critical_episode: CriticalEpisode::Ready,
+            pending: None,
             error: None,
+            critical_error: None,
+            power_error: None,
+            sleep_error: None,
         }
     }
 }
@@ -346,64 +531,70 @@ impl BatterySleepEngine {
 
     fn initialize(self: &Arc<Self>) {
         let _op = self.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
-        match self
+        let saved = self
             .preference_store
             .read_threshold()
             .and_then(validate_threshold_percent)
-        {
-            Ok(threshold) => {
-                self.inner
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .threshold_percent = threshold
-            }
-            Err(error) => {
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).error = Some(error);
-                return; // Invalid persisted threshold must never silently resume an arm.
-            }
-        }
-        let armed_pref = match self.preference_store.read_armed() {
-            Ok(armed) => armed,
-            Err(error) => {
-                self.inner.lock().unwrap_or_else(|e| e.into_inner()).error = Some(error);
-                return;
-            }
-        };
-        let power_res = self.power_provider.query_power_status();
-        let is_supported = matches!(power_res, Ok(Some(_)));
-
-        if !is_supported {
+            .map(|threshold| (threshold, self.preference_store.read_armed()));
+        let armed_pref = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.armed = false;
-            return;
+            match self.preference_store.read_critical_episode() {
+                Ok(episode) => inner.critical_episode = episode,
+                Err(error) => inner.critical_error = Some(error),
+            }
+            let armed = saved.and_then(|(threshold, armed)| {
+                inner.threshold_percent = threshold;
+                armed
+            });
+            match armed {
+                Ok(armed) => inner.armed = armed,
+                Err(error) => inner.error = Some(error),
+            }
+            inner.armed
+        };
+        let _ = self.start_monitoring_locked(armed_pref);
+        self.check_power_locked();
+    }
+
+    fn start_monitoring_locked(self: &Arc<Self>, was_saved_armed: bool) -> Result<(), String> {
+        if self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .monitoring
+        {
+            return Ok(());
         }
-
-        if armed_pref {
-            {
-                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                inner.armed = true;
+        let weak = Arc::downgrade(self);
+        if let Err(error) = self.notification_controller.start(Arc::new(move || {
+            if let Some(engine) = weak.upgrade() {
+                engine.handle_power_change();
             }
-
-            let weak = Arc::downgrade(self);
-            if let Err(e) = self.notification_controller.start(Arc::new(move || {
-                if let Some(eng) = weak.upgrade() {
-                    eng.handle_power_change();
-                }
-            })) {
-                self.report_monitor_start_failure(e, true);
-                return;
-            }
-
-            if self.is_below_threshold_on_battery() {
-                self.consume_and_sleep_locked();
-            }
+        })) {
+            return Err(self.report_monitor_start_failure(error, was_saved_armed));
         }
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .monitoring = true;
+        Ok(())
     }
 
     fn get_status_locked(&self) -> BatterySleepStatus {
-        let (armed, threshold_percent, error) = {
+        let (armed, threshold_percent, error, waiting_for_recharge) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            (inner.armed, inner.threshold_percent, inner.error.clone())
+            let error = inner
+                .sleep_error
+                .as_ref()
+                .or(inner.critical_error.as_ref())
+                .or(inner.error.as_ref())
+                .or(inner.power_error.as_ref());
+            (
+                inner.armed,
+                inner.threshold_percent,
+                error.cloned(),
+                inner.armed && inner.critical_episode == CriticalEpisode::Handled,
+            )
         };
         let power_res = self.power_provider.query_power_status();
         let (supported, battery_level, is_battery_powered) = match power_res {
@@ -423,6 +614,7 @@ impl BatterySleepEngine {
             error,
             battery_level,
             is_battery_powered,
+            waiting_for_recharge,
         }
     }
 
@@ -431,19 +623,12 @@ impl BatterySleepEngine {
         self.get_status_locked()
     }
 
-    fn threshold_percent_locked(&self) -> u8 {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .threshold_percent
-    }
-
     pub fn set_threshold(&self, threshold_percent: u8) -> Result<BatterySleepStatus, String> {
         let _op = self.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
         let threshold_percent = validate_threshold_percent(threshold_percent)?;
         {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.sleep_pending {
+            if inner.pending.is_some() {
                 return Err("Wait for normal sleep to be restored".to_string());
             }
             if inner.armed {
@@ -471,6 +656,9 @@ impl BatterySleepEngine {
             inner.threshold_percent = threshold_percent;
             inner.threshold_save_uncertain = false;
             inner.error = None;
+            if inner.critical_episode != CriticalEpisode::Handled {
+                inner.sleep_error = None;
+            }
         }
         let status = self.get_status_locked();
         (self.emitter)(status.clone());
@@ -484,24 +672,19 @@ impl BatterySleepEngine {
         let _op = self.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
 
         if !requested_armed {
-            // (5) OFF must work even when battery query fails; do OFF before query!
+            // Disarming the optional rule also works when the power source is unknown.
             self.preference_store.disarm()?;
-            self.notification_controller.stop();
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 inner.armed = false;
-                inner.sleep_pending = false;
+                if let Some(pending) = &mut inner.pending {
+                    pending.custom_threshold = None;
+                } else if inner.critical_episode != CriticalEpisode::Handled {
+                    inner.sleep_error = None;
+                }
                 inner.error = None;
             }
-            let power_opt = self.power_provider.query_power_status().ok().flatten();
-            let status = BatterySleepStatus {
-                supported: power_opt.is_some(),
-                armed: false,
-                threshold_percent: self.threshold_percent_locked(),
-                error: None,
-                battery_level: power_opt.as_ref().map(|p| p.percentage),
-                is_battery_powered: power_opt.as_ref().map(|p| p.is_battery_powered),
-            };
+            let status = self.get_status_locked();
             (self.emitter)(status.clone());
             return Ok(status);
         }
@@ -509,7 +692,7 @@ impl BatterySleepEngine {
         // Do not allow an ambiguous failed threshold save to be followed by ON.
         {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.sleep_pending {
+            if inner.pending.is_some() {
                 return Err("Wait for normal sleep to be restored".to_string());
             }
             if inner.threshold_save_uncertain {
@@ -524,19 +707,14 @@ impl BatterySleepEngine {
             }
         }
 
-        // Turning ON requires valid power source support
-        let power_res = self.power_provider.query_power_status()?;
-        let Some(power) = power_res else {
+        if self.power_provider.query_power_status()?.is_none() {
             return Err(
                 "Battery sleep is only supported on battery-equipped macOS devices".to_string(),
             );
-        };
+        }
 
-        let already_monitoring = self.inner.lock().unwrap_or_else(|e| e.into_inner()).armed;
-        if already_monitoring {
-            if power.is_battery_powered && power.percentage < self.threshold_percent_locked() {
-                self.consume_and_sleep_locked();
-            }
+        if self.inner.lock().unwrap_or_else(|e| e.into_inner()).armed {
+            self.check_power_locked();
             return Ok(self.get_status_locked());
         }
 
@@ -544,15 +722,7 @@ impl BatterySleepEngine {
             Ok(armed) => armed,
             Err(error) => return Err(self.report_arm_failure(error)),
         };
-        // Resolve notification failures before publishing a new saved arm.
-        let weak = Arc::downgrade(self);
-        if let Err(e) = self.notification_controller.start(Arc::new(move || {
-            if let Some(eng) = weak.upgrade() {
-                eng.handle_power_change();
-            }
-        })) {
-            return Err(self.report_monitor_start_failure(e, was_saved_armed));
-        }
+        self.start_monitoring_locked(was_saved_armed)?;
 
         let warning = match self.preference_store.arm() {
             Ok(warning) => warning,
@@ -566,16 +736,13 @@ impl BatterySleepEngine {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.armed = true;
             inner.error = warning;
+            if inner.critical_episode != CriticalEpisode::Handled {
+                inner.sleep_error = None;
+            }
         }
+        self.check_power_locked();
         let status = self.get_status_locked();
         (self.emitter)(status.clone());
-
-        // Handle already-low on arm
-        if self.is_below_threshold_on_battery() {
-            self.consume_and_sleep_locked();
-            return Ok(self.get_status_locked());
-        }
-
         Ok(status)
     }
 
@@ -588,7 +755,6 @@ impl BatterySleepEngine {
     }
 
     fn report_arm_failure(&self, error: String) -> String {
-        self.notification_controller.stop();
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.armed = false;
@@ -600,122 +766,376 @@ impl BatterySleepEngine {
 
     pub fn handle_power_change(self: &Arc<Self>) {
         let _op = self.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
+        self.check_power_locked();
+    }
 
-        {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if !inner.armed {
-                return;
-            }
+    fn critical_episode_locked(&self) -> CriticalEpisode {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .critical_episode
+    }
+
+    fn set_critical_episode_locked(&self, episode: CriticalEpisode) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let state_changed = inner.critical_episode != episode;
+        if !state_changed && inner.critical_error.is_none() {
+            return false;
         }
+        if inner.critical_episode == CriticalEpisode::Handled && episode == CriticalEpisode::Ready {
+            inner.sleep_error = None;
+        }
+        inner.critical_episode = episode;
+        let error = self.preference_store.write_critical_episode(episode).err();
+        let error_changed = inner.critical_error != error;
+        inner.critical_error = error;
+        state_changed || error_changed
+    }
 
-        let power = match self.power_provider.query_power_status() {
-            Ok(Some(status)) => status,
-            Ok(None) => return,
-            Err(e) => {
-                // (1) Update error and drop inner lock BEFORE get_status => no deadlock!
-                {
-                    let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    inner.error = Some(format!("Failed to query power status: {e}"));
-                }
-                let status = self.get_status_locked();
-                (self.emitter)(status);
-                return;
-            }
+    fn finish_ineligible_episode_locked(
+        &self,
+        episode: CriticalEpisode,
+        power: Option<BatteryStatus>,
+        now: SleepEvidence,
+    ) {
+        // Once the sequence ends, its evidence cannot count a later sleep on AC.
+        let still_low = power.is_none_or(|power| power.percentage <= CRITICAL_BATTERY_PERCENT);
+        let handled = still_low
+            && episode
+                .sleep_evidence()
+                .is_some_and(|evidence| evidence.slept_since(now) == Some(true));
+        self.set_critical_episode_locked(if handled {
+            CriticalEpisode::Handled
+        } else {
+            CriticalEpisode::Ready
+        });
+    }
+
+    fn observe_power_locked(&self) -> (Option<BatteryStatus>, bool) {
+        let reading = self.power_provider.query_power_status();
+        let error = reading
+            .as_ref()
+            .err()
+            .map(|error| format!("Failed to query power status: {error}"));
+        let power = reading.ok().flatten();
+        let (mut changed, episode, restoration) = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = inner.power_error != error || inner.last_supported != power.is_some();
+            inner.power_error = error;
+            inner.last_supported = power.is_some();
+            (
+                changed,
+                inner.critical_episode,
+                match &inner.pending {
+                    Some(pending) => (pending.restoration_state == RestorationState::Pending)
+                        .then_some(pending.restoration),
+                    None => inner.critical_episode.restoration_evidence(),
+                },
+            )
         };
-
-        if power.is_battery_powered && power.percentage < self.threshold_percent_locked() {
-            self.consume_and_sleep_locked();
-        }
-    }
-
-    fn consume_and_sleep_locked(self: &Arc<Self>) {
-        // (2) Atomically check armed inside consume
-        {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if !inner.armed {
-                return;
-            }
-        }
-
-        // Re-query live power under op_mutex
-        if !self.is_below_threshold_on_battery() {
-            return;
-        }
-
-        // Restoring the override may itself put a closed Mac to sleep. Persist
-        // Off before releasing anything so waking cannot replay the one-shot.
-        if let Err(persist_err) = self.preference_store.disarm() {
-            // Persistence failure => NO SLEEP!
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.error = Some(format!(
-                "Persistence failure disarming sleep: {persist_err}"
-            ));
-            drop(inner);
-            let status = self.get_status_locked();
-            (self.emitter)(status);
-            return;
-        }
-
-        {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.armed = false;
-            inner.sleep_pending = true;
-            inner.sleep_epoch = self.sleep_requester.sleep_epoch();
-            inner.error = None;
-        }
-        self.notification_controller.stop();
-        (self.emitter)(self.get_status_locked());
-        self.finish_pending_sleep_locked();
-    }
-
-    fn is_below_threshold_on_battery(&self) -> bool {
-        matches!(self.power_provider.query_power_status(), Ok(Some(power))
-            if power.is_battery_powered && power.percentage < self.threshold_percent_locked())
-    }
-
-    fn finish_pending_sleep_locked(self: &Arc<Self>) {
-        if !self.sleep_requester.prepare_sleep() {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.retry_scheduled {
-                return;
-            }
-            inner.retry_scheduled = true;
-            inner.error = Some("Waiting for normal sleep to be restored".to_string());
-            drop(inner);
-            (self.emitter)(self.get_status_locked());
-            let weak = Arc::downgrade(self);
-            self.sleep_requester.schedule_retry(Box::new(move || {
-                if let Some(engine) = weak.upgrade() {
-                    let _op = engine.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
-                    let mut inner = engine.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    inner.retry_scheduled = false;
-                    if inner.sleep_pending {
-                        drop(inner);
-                        engine.finish_pending_sleep_locked();
+        if let Some(power) = power {
+            if power.percentage > CRITICAL_BATTERY_PERCENT {
+                let recovered = if restoration.is_some() {
+                    // Capture the recharge, before critical charge can put the Mac
+                    // to sleep ahead of the next power-source callback.
+                    let now = SleepEvidence::capture(self.sleep_requester.as_ref());
+                    match episode {
+                        CriticalEpisode::RecoveredDuringRestore(previous)
+                            if previous.slept_since(now) != Some(true) =>
+                        {
+                            episode
+                        }
+                        _ => CriticalEpisode::RecoveredDuringRestore(now),
                     }
-                }
-            }));
+                } else {
+                    CriticalEpisode::Ready
+                };
+                changed |= self.set_critical_episode_locked(recovered);
+            } else if power.is_battery_powered
+                && episode == CriticalEpisode::Ready
+                && let Some(evidence) = restoration
+            {
+                changed |= self.set_critical_episode_locked(CriticalEpisode::Restoring(evidence));
+            } else if episode != CriticalEpisode::Ready {
+                changed |= self.set_critical_episode_locked(episode);
+            }
+        }
+        (power, changed)
+    }
+
+    fn armed_threshold_locked(&self, power: Option<BatteryStatus>) -> Option<u8> {
+        let power = power.filter(|power| power.is_battery_powered)?;
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (inner.armed
+            && inner.critical_episode != CriticalEpisode::Handled
+            && power.percentage < inner.threshold_percent)
+            .then_some(inner.threshold_percent)
+    }
+
+    fn is_below_threshold_on_battery(&self, threshold: u8) -> bool {
+        matches!(self.power_provider.query_power_status(), Ok(Some(power))
+            if power.is_battery_powered && power.percentage < threshold)
+    }
+
+    fn consume_optional_rule_locked(&self, threshold: u8) -> Option<u8> {
+        if !self.is_below_threshold_on_battery(threshold) {
+            return None;
+        }
+        let result = self.preference_store.disarm();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        match result {
+            Ok(()) => {
+                inner.armed = false;
+                inner.error = None;
+                Some(threshold)
+            }
+            Err(error) => {
+                inner.error = Some(format!("Persistence failure disarming sleep: {error}"));
+                None
+            }
+        }
+    }
+
+    fn check_power_locked(self: &Arc<Self>) {
+        let (power, changed) = self.observe_power_locked();
+        if changed {
+            (self.emitter)(self.get_status_locked());
+        }
+        let episode = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.pending.is_some() {
+                return;
+            }
+            inner.critical_episode
+        };
+        let critical = power.is_some_and(|power| {
+            power.is_battery_powered && power.percentage <= CRITICAL_BATTERY_PERCENT
+        });
+        let custom_threshold = self.armed_threshold_locked(power);
+        let saved_restoration = episode.restoration_evidence();
+        if !critical && custom_threshold.is_none() && saved_restoration.is_none() {
+            if matches!(episode, CriticalEpisode::Requesting(_))
+                && power.is_some_and(|power| !power.is_battery_powered)
+            {
+                let now = SleepEvidence::capture(self.sleep_requester.as_ref());
+                self.finish_ineligible_episode_locked(episode, power, now);
+                (self.emitter)(self.get_status_locked());
+            }
             return;
         }
-        let (epoch_before_restore, was_restoring) = {
+        let has_override = self.sleep_requester.has_sleep_override();
+        // Unplugging can end a new override enabled on AC in a handled low-charge episode.
+        let needs_floor = critical && (episode != CriticalEpisode::Handled || has_override);
+        let restoration = saved_restoration
+            .unwrap_or_else(|| SleepEvidence::capture(self.sleep_requester.as_ref()));
+        let needs_sleep_evidence = has_override || episode.sleep_evidence().is_some();
+        // Restoring the override may itself put the Mac to sleep. Consume the
+        // optional rule durably first. The critical floor has separate state.
+        let custom_threshold =
+            custom_threshold.and_then(|threshold| self.consume_optional_rule_locked(threshold));
+        if !needs_floor && custom_threshold.is_none() && saved_restoration.is_none() {
+            (self.emitter)(self.get_status_locked());
+            return;
+        }
+
+        if critical && needs_sleep_evidence && episode == CriticalEpisode::Ready {
+            self.set_critical_episode_locked(CriticalEpisode::Restoring(restoration));
+        }
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).pending = Some(PendingSleep {
+            custom_threshold,
+            restoration,
+            restoration_state: if needs_sleep_evidence {
+                RestorationState::Pending
+            } else {
+                RestorationState::NotNeeded
+            },
+            evidence_retries: 0,
+        });
+        (self.emitter)(self.get_status_locked());
+        self.finish_pending_sleep_locked(critical);
+    }
+
+    fn finish_pending_sleep_locked(self: &Arc<Self>, initially_critical: bool) {
+        if !self.sleep_requester.prepare_sleep() {
+            let evidence = {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let pending = inner
+                    .pending
+                    .as_mut()
+                    .expect("pending sleep during restoration");
+                pending.restoration_state = RestorationState::Pending;
+                pending.restoration
+            };
+            if initially_critical && self.critical_episode_locked() == CriticalEpisode::Ready {
+                self.set_critical_episode_locked(CriticalEpisode::Restoring(evidence));
+            }
+            self.observe_power_locked();
+            self.wait_for_sleep_locked("Waiting for normal sleep to be restored");
+            return;
+        }
+
+        let previous_recovery = self.critical_episode_locked().recovery_evidence();
+        let (power, _) = self.observe_power_locked();
+        let (mut custom_threshold, mut restoration, retry_limit_reached) = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.sleep_pending = false;
-            (inner.sleep_epoch.take(), inner.error.take().is_some())
+            let pending = inner
+                .pending
+                .as_mut()
+                .expect("pending sleep after restoration");
+            if pending.restoration_state == RestorationState::Pending {
+                pending.restoration_state = RestorationState::Complete;
+            }
+            (
+                pending.custom_threshold,
+                (pending.restoration_state != RestorationState::NotNeeded)
+                    .then_some(pending.restoration),
+                pending.evidence_retries >= SLEEP_EVIDENCE_RETRIES,
+            )
         };
-        if was_restoring {
-            (self.emitter)(self.get_status_locked());
-        }
-        // Normal sleep can happen before the retry runs. In particular, waking
-        // by opening the lid must not cause a second sleep from this same arm.
-        if self.is_below_threshold_on_battery()
-            && epoch_before_restore.is_some()
-            && epoch_before_restore == self.sleep_requester.sleep_epoch()
-            && let Err(error) = self.sleep_requester.request_sleep()
+        if custom_threshold.is_none()
+            && let Some(threshold) = self.armed_threshold_locked(power)
+            && let Some(threshold) = self.consume_optional_rule_locked(threshold)
         {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).error =
-                Some(format!("System sleep failed: {error}"));
+            // A rule deferred at the start can become eligible after a recharge.
+            // Sleep before that recharge belongs to the previous episode.
+            custom_threshold = Some(threshold);
+            restoration = previous_recovery
+                .or_else(|| self.critical_episode_locked().recovery_evidence())
+                .or(restoration);
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                let pending = inner
+                    .pending
+                    .as_mut()
+                    .expect("pending sleep after restoration");
+                pending.custom_threshold = custom_threshold;
+                if let Some(evidence) = restoration {
+                    pending.restoration = evidence;
+                }
+            }
+        }
+        // Power can change during restoration or a durable optional disarm.
+        // Use the same fresh reading to qualify the request and decide whether
+        // it must be recorded as a critical sleep.
+        let (power, _) = self.observe_power_locked();
+        let on_battery = power.filter(|power| power.is_battery_powered);
+        let critical = on_battery.is_some_and(|power| power.percentage <= CRITICAL_BATTERY_PERCENT);
+        let now = SleepEvidence::capture(self.sleep_requester.as_ref());
+        let sleep_observed = |evidence: SleepEvidence| {
+            evidence
+                .slept_since(now)
+                .or(retry_limit_reached.then_some(false))
+        };
+        let custom = match (on_battery, custom_threshold) {
+            (Some(power), Some(threshold)) if power.percentage < threshold => match restoration {
+                Some(evidence) => sleep_observed(evidence).map(|slept| !slept),
+                None => Some(true),
+            },
+            _ => Some(false),
+        };
+        let episode = self.critical_episode_locked();
+        let critical_request = match episode.sleep_evidence() {
+            Some(_) if !critical => {
+                self.finish_ineligible_episode_locked(episode, power, now);
+                Some(false)
+            }
+            Some(evidence) => match sleep_observed(evidence) {
+                Some(true) => {
+                    self.set_critical_episode_locked(CriticalEpisode::Handled);
+                    Some(false)
+                }
+                Some(false) => Some(true),
+                None => None,
+            },
+            None => Some(critical && episode == CriticalEpisode::Ready),
+        };
+        let mut request = critical_request == Some(true) || custom == Some(true);
+        if !request && (critical_request.is_none() || custom.is_none()) {
+            self.wait_for_sleep_evidence_locked();
+            return;
+        }
+
+        let mut checkpointed = false;
+        if critical && request && self.critical_episode_locked() != CriticalEpisode::Handled {
+            // A relaunch can retry an interrupted intent that has no subsequent
+            // sleep evidence. Mark the episode handled after the API returns.
+            let evidence = episode.sleep_evidence().unwrap_or(now);
+            self.set_critical_episode_locked(CriticalEpisode::Requesting(evidence));
+            let latest = self.power_provider.query_power_status().ok().flatten();
+            let latest_battery = latest.filter(|status| status.is_battery_powered);
+            let still_critical =
+                latest_battery.is_some_and(|power| power.percentage <= CRITICAL_BATTERY_PERCENT);
+            let after_checkpoint = SleepEvidence::capture(self.sleep_requester.as_ref());
+            if !still_critical {
+                self.finish_ineligible_episode_locked(episode, latest, after_checkpoint);
+                request = custom == Some(true)
+                    && latest_battery.is_some_and(|power| {
+                        custom_threshold.is_some_and(|threshold| power.percentage < threshold)
+                    });
+            } else {
+                match evidence.slept_since(after_checkpoint) {
+                    Some(true) => {
+                        self.set_critical_episode_locked(CriticalEpisode::Handled);
+                        request = false;
+                    }
+                    None if episode.sleep_evidence().is_some() && !retry_limit_reached => {
+                        self.set_critical_episode_locked(episode);
+                        self.wait_for_sleep_evidence_locked();
+                        return;
+                    }
+                    _ => checkpointed = true,
+                }
+            }
+        } else if critical && self.critical_episode_locked() == CriticalEpisode::Handled {
+            request = false;
+        }
+        let error = if request {
+            let error = self
+                .sleep_requester
+                .request_sleep()
+                .err()
+                .map(|error| format!("System sleep failed: {error}"));
+            if checkpointed {
+                self.set_critical_episode_locked(CriticalEpisode::Handled);
+            }
+            error
+        } else {
+            None
+        };
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.pending = None;
+            inner.sleep_error = error;
+        }
+        (self.emitter)(self.get_status_locked());
+    }
+
+    fn wait_for_sleep_evidence_locked(self: &Arc<Self>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pending
+            .as_mut()
+            .expect("pending sleep while checking evidence")
+            .evidence_retries += 1;
+        self.wait_for_sleep_locked("Waiting to verify the last system sleep time");
+    }
+
+    fn wait_for_sleep_locked(self: &Arc<Self>, message: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = inner.sleep_error.as_deref() != Some(message);
+        inner.sleep_error = Some(message.to_string());
+        drop(inner);
+        if changed {
             (self.emitter)(self.get_status_locked());
         }
+        let weak = Arc::downgrade(self);
+        self.sleep_requester.schedule_retry(Box::new(move || {
+            if let Some(engine) = weak.upgrade() {
+                let _op = engine.op_mutex.lock().unwrap_or_else(|e| e.into_inner());
+                engine.finish_pending_sleep_locked(false);
+            }
+        }));
     }
 }
 
@@ -800,6 +1220,7 @@ mod platform {
             let key_type = CFString::new("Type");
             let val_battery_type = CFString::new("InternalBattery");
             let val_battery_state = CFString::new("Battery Power");
+            let val_ac_state = CFString::new("AC Power");
 
             let mut found_battery: Option<super::BatteryStatus> = None;
 
@@ -816,16 +1237,18 @@ mod platform {
                 }
 
                 let type_val = CFDictionaryGetValue(desc, key_type.as_CFTypeRef());
-                if !type_val.is_null() && !CFEqual(type_val, val_battery_type.as_CFTypeRef()) {
+                if type_val.is_null() || !CFEqual(type_val, val_battery_type.as_CFTypeRef()) {
                     continue;
                 }
 
                 let state_val = CFDictionaryGetValue(desc, key_ps_state.as_CFTypeRef());
-                let is_battery_powered = if !state_val.is_null() {
-                    CFEqual(state_val, val_battery_state.as_CFTypeRef())
-                } else {
-                    false
-                };
+                if state_val.is_null() {
+                    continue;
+                }
+                let is_battery_powered = CFEqual(state_val, val_battery_state.as_CFTypeRef());
+                if !is_battery_powered && !CFEqual(state_val, val_ac_state.as_CFTypeRef()) {
+                    continue;
+                }
 
                 let mut cur_cap: i32 = 0;
                 let cur_val = CFDictionaryGetValue(desc, key_cur_cap.as_CFTypeRef());
@@ -906,6 +1329,10 @@ pub struct MacSleepRequester;
 
 #[cfg(target_os = "macos")]
 impl SleepRequester for MacSleepRequester {
+    fn has_sleep_override(&self) -> bool {
+        crate::closed_lid::has_sleep_override()
+    }
+
     fn prepare_sleep(&self) -> bool {
         crate::closed_lid::yield_to_battery_sleep()
     }
@@ -927,6 +1354,56 @@ impl SleepRequester for MacSleepRequester {
         }
         let time = unsafe { time.assume_init() };
         Some((time.tv_sec, time.tv_usec))
+    }
+
+    fn sleep_clocks(&self) -> Option<SleepClocks> {
+        fn read_clock(clock: libc::clockid_t) -> Option<u64> {
+            let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+            if unsafe { libc::clock_gettime(clock, time.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            let time = unsafe { time.assume_init() };
+            u64::try_from(time.tv_sec)
+                .ok()?
+                .checked_mul(1_000_000_000)?
+                .checked_add(u64::try_from(time.tv_nsec).ok()?)
+        }
+
+        static BOOT_ID: std::sync::OnceLock<Option<[u8; 16]>> = std::sync::OnceLock::new();
+        let boot = (*BOOT_ID.get_or_init(|| {
+            let mut uuid = [0u8; 37];
+            let mut size = uuid.len();
+            if unsafe {
+                libc::sysctlbyname(
+                    c"kern.bootsessionuuid".as_ptr(),
+                    uuid.as_mut_ptr().cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            } != 0
+                || size != uuid.len()
+            {
+                return None;
+            }
+            let uuid = std::ffi::CStr::from_bytes_with_nul(&uuid)
+                .ok()?
+                .to_str()
+                .ok()?
+                .replace('-', "");
+            Some(u128::from_str_radix(&uuid, 16).ok()?.to_be_bytes())
+        }))?;
+        // Darwin's raw monotonic clock advances during sleep. The raw uptime
+        // clock pauses. Compare elapsed intervals with a sample from this boot.
+        let start = read_clock(libc::CLOCK_MONOTONIC_RAW)?;
+        let awake_ns = read_clock(libc::CLOCK_UPTIME_RAW)?;
+        let end = read_clock(libc::CLOCK_MONOTONIC_RAW)?;
+        let sampling_ns = end.checked_sub(start)?;
+        (sampling_ns <= 5_000_000).then_some(SleepClocks {
+            boot,
+            continuous_ns: start + sampling_ns / 2,
+            awake_ns,
+        })
     }
 
     fn schedule_retry(&self, callback: Box<dyn FnOnce() + Send>) {
@@ -959,9 +1436,14 @@ extern "C" fn power_source_run_loop_callback(context: *mut std::os::raw::c_void)
 }
 
 #[cfg(target_os = "macos")]
-struct NativeActiveSource {
-    source: core_foundation::base::CFTypeRef,
-    holder: *mut CallbackHolder,
+enum NativeActiveSource {
+    RunLoop {
+        source: core_foundation::base::CFTypeRef,
+        holder: *mut CallbackHolder,
+    },
+    Polling {
+        _lifetime: Arc<()>,
+    },
 }
 
 // The macOS controller is private and owned by the !Send AppKit PowerController.
@@ -984,11 +1466,29 @@ impl Default for MacNotificationController {
 }
 
 #[cfg(target_os = "macos")]
+fn schedule_power_poll(
+    lifetime: std::sync::Weak<()>,
+    callback: Arc<dyn Fn() + Send + Sync + 'static>,
+) {
+    crate::main_queue::after(
+        std::time::Duration::from_secs(15),
+        Box::new(move || {
+            if lifetime.strong_count() > 0 {
+                callback();
+                schedule_power_poll(lifetime, callback);
+            }
+        }),
+    );
+}
+
+#[cfg(target_os = "macos")]
 impl NotificationController for MacNotificationController {
     fn start(&self, callback: Arc<dyn Fn() + Send + Sync + 'static>) -> Result<(), String> {
         self.stop();
 
-        let holder = Box::into_raw(Box::new(CallbackHolder { callback }));
+        let holder = Box::into_raw(Box::new(CallbackHolder {
+            callback: Arc::clone(&callback),
+        }));
         let source = unsafe {
             platform::IOPSNotificationCreateRunLoopSource(
                 power_source_run_loop_callback,
@@ -996,35 +1496,37 @@ impl NotificationController for MacNotificationController {
             )
         };
 
-        if source.is_null() {
+        let active_source = if source.is_null() {
             unsafe {
                 let _ = Box::from_raw(holder);
             }
-            return Err("IOPSNotificationCreateRunLoopSource returned null".to_string());
-        }
-
-        unsafe {
-            let main_rl = platform::CFRunLoopGetMain();
-            platform::CFRunLoopAddSource(main_rl, source, platform::kCFRunLoopCommonModes);
-        }
+            eprintln!("Agent Halo power notifications unavailable. Polling battery status.");
+            let lifetime = Arc::new(());
+            schedule_power_poll(Arc::downgrade(&lifetime), callback);
+            NativeActiveSource::Polling {
+                _lifetime: lifetime,
+            }
+        } else {
+            unsafe {
+                let main_rl = platform::CFRunLoopGetMain();
+                platform::CFRunLoopAddSource(main_rl, source, platform::kCFRunLoopCommonModes);
+            }
+            NativeActiveSource::RunLoop { source, holder }
+        };
 
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        *active = Some(NativeActiveSource { source, holder });
+        *active = Some(active_source);
         Ok(())
     }
 
     fn stop(&self) {
         let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(active_src) = active.take() {
+        if let Some(NativeActiveSource::RunLoop { source, holder }) = active.take() {
             unsafe {
                 let main_rl = platform::CFRunLoopGetMain();
-                platform::CFRunLoopRemoveSource(
-                    main_rl,
-                    active_src.source,
-                    platform::kCFRunLoopCommonModes,
-                );
-                platform::CFRelease(active_src.source);
-                let _ = Box::from_raw(active_src.holder);
+                platform::CFRunLoopRemoveSource(main_rl, source, platform::kCFRunLoopCommonModes);
+                platform::CFRelease(source);
+                let _ = Box::from_raw(holder);
             }
         }
     }
@@ -1132,7 +1634,7 @@ pub(crate) mod tests {
             let store = Arc::new(store);
             let power = Arc::new(MockPowerProvider::new(Ok(Some(BatteryStatus {
                 is_battery_powered: true,
-                percentage: 5,
+                percentage: 20,
             }))));
             let sleep = Arc::new(MockSleepRequester::new(Ok(())));
             let notifications = Arc::new(MockNotificationController::new());
@@ -1155,7 +1657,7 @@ pub(crate) mod tests {
             assert!(!raw.armed, "the legacy reader must see Off");
             assert_eq!(raw.prepared_arm, prepared_arm);
             assert_eq!(sleep.sleep_calls(), 0);
-            assert!(!notifications.is_started());
+            assert!(notifications.is_started());
             drop(engine);
 
             let relaunched = BatterySleepEngine::new(
@@ -1170,7 +1672,7 @@ pub(crate) mod tests {
             assert_eq!(status.error.as_deref(), guarded.then_some(ARM_INTERRUPTED));
             assert_eq!(status.threshold_percent, 25);
             assert_eq!(sleep.sleep_calls(), 0);
-            assert!(!notifications.is_started());
+            assert!(notifications.is_started());
 
             if guarded {
                 assert!(
@@ -1267,7 +1769,7 @@ pub(crate) mod tests {
         assert_eq!(status.threshold_percent, 60);
         assert!(!status.armed);
         assert_eq!(sleep.sleep_calls(), 0);
-        assert!(!notifications.is_started());
+        assert!(notifications.is_started());
         engine.set_armed(true).unwrap(); // explicit ON while already below 60
         assert_eq!(sleep.sleep_calls(), 1);
         assert!(!engine.get_status().armed);
@@ -1407,12 +1909,14 @@ pub(crate) mod tests {
 
     struct MockPowerProvider {
         status: Mutex<Result<Option<BatteryStatus>, String>>,
+        next_readings: Mutex<std::collections::VecDeque<BatteryStatus>>,
     }
 
     impl MockPowerProvider {
         fn new(status: Result<Option<BatteryStatus>, String>) -> Self {
             Self {
                 status: Mutex::new(status),
+                next_readings: Mutex::default(),
             }
         }
 
@@ -1423,6 +1927,9 @@ pub(crate) mod tests {
 
     impl PowerSourceProvider for MockPowerProvider {
         fn query_power_status(&self) -> Result<Option<BatteryStatus>, String> {
+            if let Some(reading) = self.next_readings.lock().unwrap().pop_front() {
+                return Ok(Some(reading));
+            }
             self.status.lock().unwrap().clone()
         }
     }
@@ -1430,8 +1937,10 @@ pub(crate) mod tests {
     struct MockSleepRequester {
         sleep_calls: Mutex<usize>,
         result: Mutex<Result<(), String>>,
+        override_active: Mutex<bool>,
         restored: Mutex<bool>,
         sleep_epoch: Mutex<Option<(i64, i32)>>,
+        sleep_clocks: Mutex<Option<SleepClocks>>,
         retry: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
@@ -1440,8 +1949,10 @@ pub(crate) mod tests {
             Self {
                 sleep_calls: Mutex::new(0),
                 result: Mutex::new(result),
+                override_active: Mutex::new(false),
                 restored: Mutex::new(true),
                 sleep_epoch: Mutex::new(Some((0, 0))),
+                sleep_clocks: Mutex::new(None),
                 retry: Mutex::new(None),
             }
         }
@@ -1457,12 +1968,24 @@ pub(crate) mod tests {
     }
 
     impl SleepRequester for MockSleepRequester {
+        fn has_sleep_override(&self) -> bool {
+            *self.override_active.lock().unwrap()
+        }
+
         fn prepare_sleep(&self) -> bool {
-            *self.restored.lock().unwrap()
+            let restored = *self.restored.lock().unwrap();
+            if restored {
+                *self.override_active.lock().unwrap() = false;
+            }
+            restored
         }
 
         fn sleep_epoch(&self) -> Option<(i64, i32)> {
             *self.sleep_epoch.lock().unwrap()
+        }
+
+        fn sleep_clocks(&self) -> Option<SleepClocks> {
+            *self.sleep_clocks.lock().unwrap()
         }
 
         fn schedule_retry(&self, callback: Box<dyn FnOnce() + Send>) {
@@ -1483,6 +2006,7 @@ pub(crate) mod tests {
         threshold_write_mutates_before_error: Mutex<bool>,
         write_fail_on_false: Mutex<bool>,
         write_calls: Mutex<Vec<bool>>,
+        charge_during_checkpoint: Mutex<Option<Arc<MockPowerProvider>>>,
     }
 
     impl MockPreferenceStore {
@@ -1494,6 +2018,7 @@ pub(crate) mod tests {
                 threshold_write_mutates_before_error: Mutex::new(false),
                 write_fail_on_false: Mutex::new(false),
                 write_calls: Mutex::new(Vec::new()),
+                charge_during_checkpoint: Mutex::new(None),
             }
         }
 
@@ -1503,6 +2028,15 @@ pub(crate) mod tests {
     }
 
     impl PreferenceStore for MockPreferenceStore {
+        fn write_critical_episode(&self, episode: CriticalEpisode) -> Result<(), String> {
+            if matches!(episode, CriticalEpisode::Requesting(_))
+                && let Some(power) = self.charge_during_checkpoint.lock().unwrap().take()
+            {
+                power.set_status(battery_reading(15, false));
+            }
+            Ok(())
+        }
+
         fn read_threshold(&self) -> Result<u8, String> {
             Ok(*self.threshold.lock().unwrap())
         }
@@ -1623,6 +2157,1098 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn critical_floor_sleeps_at_startup_with_optional_monitoring_off() {
+        for (percentage, is_battery_powered, expected_requests) in [
+            (16, true, 0),
+            (15, true, 1),
+            (14, true, 1),
+            (0, true, 1),
+            (15, false, 0),
+            (14, false, 0),
+        ] {
+            let (engine, _, sleep, prefs, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    is_battery_powered,
+                    percentage,
+                },
+                false,
+            );
+
+            assert!(notifications.is_started());
+            assert_eq!(
+                sleep.sleep_calls(),
+                expected_requests,
+                "charge={percentage}, battery={is_battery_powered}"
+            );
+            assert!(!engine.get_status().armed);
+            assert!(prefs.write_calls().is_empty());
+        }
+    }
+
+    fn battery_reading(
+        percentage: u8,
+        is_battery_powered: bool,
+    ) -> Result<Option<BatteryStatus>, String> {
+        Ok(Some(BatteryStatus {
+            percentage,
+            is_battery_powered,
+        }))
+    }
+
+    #[test]
+    fn direct_sleep_does_not_depend_on_the_kernel_sleep_timestamp() {
+        let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 80,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        *sleep.sleep_epoch.lock().unwrap() = None;
+        engine.set_threshold(16).unwrap();
+        assert!(engine.set_armed(true).unwrap().armed);
+        power.set_status(battery_reading(16, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0, "16% rule cannot fire at 16%");
+        engine.set_armed(false).unwrap();
+        engine.set_threshold(17).unwrap();
+        engine.set_armed(true).unwrap();
+        assert_eq!(sleep.sleep_calls(), 1, "17% rule fires on battery at 16%");
+        assert!(!engine.get_status().armed);
+
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 2, "critical floor at 15%");
+        assert!(sleep.retry.lock().unwrap().is_none());
+        assert_eq!(engine.get_status().error, None);
+    }
+
+    #[test]
+    fn optional_rule_stays_armed_if_the_charger_is_connected_before_disarm() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 18,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        engine.set_threshold(17).unwrap();
+        assert!(engine.set_armed(true).unwrap().armed);
+
+        power.set_status(battery_reading(16, false));
+        power
+            .next_readings
+            .lock()
+            .unwrap()
+            .push_back(BatteryStatus {
+                percentage: 16,
+                is_battery_powered: true,
+            });
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert!(engine.get_status().armed && prefs.read_armed().unwrap());
+        assert_eq!(prefs.write_calls(), [true]);
+
+        power.set_status(battery_reading(16, true));
+        notifications.trigger_callback();
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert_eq!(prefs.write_calls(), [true, false]);
+    }
+
+    #[test]
+    fn optional_only_sleep_rechecks_power_immediately_before_the_request() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 18,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        engine.set_threshold(17).unwrap();
+        assert!(engine.set_armed(true).unwrap().armed);
+
+        // The notification, pre-disarm check, status emission, and restoration
+        // completion still see battery. The last check sees the charger.
+        power.set_status(battery_reading(16, false));
+        power
+            .next_readings
+            .lock()
+            .unwrap()
+            .extend(std::iter::repeat_n(
+                BatteryStatus {
+                    percentage: 16,
+                    is_battery_powered: true,
+                },
+                4,
+            ));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert_eq!(prefs.write_calls(), [true, false]);
+    }
+
+    #[test]
+    fn optional_sleep_that_reaches_the_floor_counts_across_wake_and_relaunch() {
+        // Power can cross the floor at the notification, pre-disarm check,
+        // status emission, restoration completion, or last qualifying read.
+        for (above_floor_reads, level) in [(0, 15), (1, 14), (2, 15), (3, 14), (4, 15), (4, 14)] {
+            let directory = tempfile::tempdir().unwrap();
+            let power = Arc::new(MockPowerProvider::new(battery_reading(18, true)));
+            let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+            let notifications = Arc::new(MockNotificationController::new());
+            let reopen = || {
+                BatterySleepEngine::new(
+                    power.clone(),
+                    sleep.clone(),
+                    Arc::new(DiskPreferenceStore::new(directory.path())),
+                    notifications.clone(),
+                    Arc::new(|_| {}),
+                )
+            };
+            let engine = reopen();
+            engine.set_threshold(17).unwrap();
+            assert!(engine.set_armed(true).unwrap().armed);
+
+            power.set_status(battery_reading(level, true));
+            power
+                .next_readings
+                .lock()
+                .unwrap()
+                .extend(std::iter::repeat_n(
+                    BatteryStatus {
+                        percentage: 16,
+                        is_battery_powered: true,
+                    },
+                    above_floor_reads,
+                ));
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                1,
+                "crossing after {above_floor_reads} readings at 16%"
+            );
+            assert!(!engine.get_status().armed);
+            assert_eq!(
+                DiskPreferenceStore::new(directory.path())
+                    .read_critical_episode()
+                    .unwrap(),
+                CriticalEpisode::Handled,
+                "crossing after {above_floor_reads} readings at 16% must persist the handled episode",
+            );
+
+            *sleep.sleep_epoch.lock().unwrap() = Some((1, 0));
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                1,
+                "wake at {level}% should not repeat sleep"
+            );
+            drop(engine);
+            let relaunched = reopen();
+            assert_eq!(
+                sleep.sleep_calls(),
+                1,
+                "relaunch at {level}% should not repeat sleep"
+            );
+            assert!(!relaunched.get_status().armed);
+        }
+    }
+
+    #[test]
+    fn power_recheck_after_a_late_floor_crossing_applies_both_thresholds() {
+        for (level, on_battery, expected_requests) in [(16, true, 1), (17, true, 0), (16, false, 0)]
+        {
+            let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    percentage: 18,
+                    is_battery_powered: true,
+                },
+                false,
+            );
+            engine.set_threshold(17).unwrap();
+            assert!(engine.set_armed(true).unwrap().armed);
+
+            power.set_status(battery_reading(level, on_battery));
+            power.next_readings.lock().unwrap().extend(
+                std::iter::repeat_n(
+                    BatteryStatus {
+                        percentage: 16,
+                        is_battery_powered: true,
+                    },
+                    4,
+                )
+                .chain([BatteryStatus {
+                    percentage: 15,
+                    is_battery_powered: true,
+                }]),
+            );
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                expected_requests,
+                "final reading was {level}%, battery={on_battery}"
+            );
+            assert_eq!(prefs.write_calls(), [true, false]);
+            assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Ready);
+
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                expected_requests + 1,
+                "the floor is still available"
+            );
+        }
+    }
+
+    #[test]
+    fn charger_connected_while_checkpointing_critical_sleep_cancels_the_request() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 16,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        *prefs.charge_during_checkpoint.lock().unwrap() = Some(power.clone());
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Ready);
+
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+    }
+
+    #[test]
+    fn interrupted_intent_retries_unless_a_later_sleep_is_observed() {
+        struct InterruptAtRecheck(Arc<DiskPreferenceStore>);
+
+        impl PowerSourceProvider for InterruptAtRecheck {
+            fn query_power_status(&self) -> Result<Option<BatteryStatus>, String> {
+                assert!(
+                    !matches!(
+                        self.0.read_critical_episode().unwrap(),
+                        CriticalEpisode::Requesting(_)
+                    ),
+                    "process interrupted at the final power recheck"
+                );
+                battery_reading(15, true)
+            }
+        }
+
+        for slept in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let interrupted_store = Arc::new(DiskPreferenceStore::new(folder.path()));
+            let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+            *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+            let interrupted = std::panic::catch_unwind(|| {
+                BatterySleepEngine::new(
+                    Arc::new(InterruptAtRecheck(interrupted_store.clone())),
+                    sleep.clone(),
+                    interrupted_store.clone(),
+                    Arc::new(MockNotificationController::new()),
+                    Arc::new(|_| {}),
+                )
+            });
+            assert!(interrupted.is_err());
+            assert_eq!(sleep.sleep_calls(), 0);
+            assert!(matches!(
+                interrupted_store.read_critical_episode().unwrap(),
+                CriticalEpisode::Requesting(_)
+            ));
+
+            if slept {
+                *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+            }
+            let store = Arc::new(DiskPreferenceStore::new(folder.path()));
+            let _relaunched = BatterySleepEngine::new(
+                Arc::new(MockPowerProvider::new(battery_reading(15, true))),
+                sleep.clone(),
+                store.clone(),
+                Arc::new(MockNotificationController::new()),
+                Arc::new(|_| {}),
+            );
+            assert_eq!(sleep.sleep_calls(), usize::from(!slept));
+            assert_eq!(
+                store.read_critical_episode().unwrap(),
+                CriticalEpisode::Handled
+            );
+        }
+    }
+
+    #[test]
+    fn recharge_during_restore_rebases_the_critical_sleep_evidence() {
+        let (_engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 16,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        *sleep.override_active.lock().unwrap() = true;
+        *sleep.restored.lock().unwrap() = false;
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        *sleep.sleep_epoch.lock().unwrap() = Some((1, 0));
+        power.set_status(battery_reading(16, false));
+        notifications.trigger_callback();
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0);
+
+        *sleep.restored.lock().unwrap() = true;
+        sleep.run_retry();
+        notifications.trigger_callback();
+        assert_eq!(
+            sleep.sleep_calls(),
+            1,
+            "the previous epoch cannot satisfy the new episode"
+        );
+    }
+
+    #[test]
+    fn restore_resumed_on_ac_rebases_sleep_evidence_before_an_unplug() {
+        let directory = tempfile::tempdir().unwrap();
+        let power = Arc::new(MockPowerProvider::new(battery_reading(15, true)));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        let notifications = Arc::new(MockNotificationController::new());
+        let launch = || {
+            BatterySleepEngine::new(
+                power.clone(),
+                sleep.clone(),
+                Arc::new(DiskPreferenceStore::new(directory.path())),
+                notifications.clone(),
+                Arc::new(|_| {}),
+            )
+        };
+        *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+        *sleep.override_active.lock().unwrap() = true;
+        *sleep.restored.lock().unwrap() = false;
+        drop(launch());
+        sleep.run_retry(); // The previous process's callback has no engine to resume.
+
+        power.set_status(battery_reading(16, false));
+        let engine = launch();
+        power.set_status(battery_reading(15, true));
+        *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+        *sleep.restored.lock().unwrap() = true;
+        *sleep.override_active.lock().unwrap() = false;
+        if sleep.retry.lock().unwrap().is_some() {
+            sleep.run_retry();
+        }
+        notifications.trigger_callback();
+        assert_eq!(
+            sleep.sleep_calls(),
+            0,
+            "restoration already put the Mac to sleep after unplugging"
+        );
+        assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Handled);
+    }
+
+    #[test]
+    fn restore_evidence_expires_on_ac_before_an_unrelated_sleep() {
+        for charger_at_checkpoint in [false, true] {
+            let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    percentage: 16,
+                    is_battery_powered: true,
+                },
+                false,
+            );
+            *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+            *sleep.override_active.lock().unwrap() = true;
+            *sleep.restored.lock().unwrap() = false;
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+            if charger_at_checkpoint {
+                *prefs.charge_during_checkpoint.lock().unwrap() = Some(power.clone());
+            } else {
+                power.set_status(battery_reading(15, false));
+                *sleep.sleep_epoch.lock().unwrap() = None;
+            }
+            *sleep.restored.lock().unwrap() = true;
+            sleep.run_retry();
+            assert_eq!(sleep.sleep_calls(), 0);
+            assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Ready);
+
+            *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                1,
+                "a later sleep on AC must not satisfy this unplug"
+            );
+            assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Handled);
+        }
+    }
+
+    #[test]
+    fn interrupted_request_expires_once_ac_is_confirmed_without_sleep() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(DiskPreferenceStore::new(directory.path()));
+        let power = Arc::new(MockPowerProvider::new(battery_reading(15, false)));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        let notifications = Arc::new(MockNotificationController::new());
+        *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+        store
+            .write_critical_episode(CriticalEpisode::Requesting(SleepEvidence::capture(
+                sleep.as_ref(),
+            )))
+            .unwrap();
+        let engine = BatterySleepEngine::new(
+            power.clone(),
+            sleep.clone(),
+            store.clone(),
+            notifications.clone(),
+            Arc::new(|_| {}),
+        );
+        assert_eq!(
+            store.read_critical_episode().unwrap(),
+            CriticalEpisode::Ready
+        );
+        assert_eq!(sleep.sleep_calls(), 0);
+
+        *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Handled);
+    }
+
+    #[test]
+    fn recharge_during_restore_rechecks_the_deferred_optional_rule_on_completion() {
+        for (on_battery, slept_after_recovery, expected_requests) in
+            [(true, false, 2), (true, true, 1), (false, false, 1)]
+        {
+            let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    percentage: 15,
+                    is_battery_powered: true,
+                },
+                false,
+            );
+            engine.set_threshold(17).unwrap();
+            assert!(engine.set_armed(true).unwrap().waiting_for_recharge);
+            power.set_status(battery_reading(15, false));
+            notifications.trigger_callback();
+            *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+            *sleep.override_active.lock().unwrap() = true;
+            *sleep.restored.lock().unwrap() = false;
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+
+            *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+            power.set_status(battery_reading(16, false));
+            notifications.trigger_callback();
+            power.set_status(battery_reading(16, on_battery));
+            notifications.trigger_callback();
+            if slept_after_recovery {
+                *sleep.sleep_epoch.lock().unwrap() = Some((102, 0));
+            }
+            *sleep.restored.lock().unwrap() = true;
+            sleep.run_retry();
+            assert_eq!(
+                sleep.sleep_calls(),
+                expected_requests,
+                "no subsequent power callback is needed"
+            );
+            assert_eq!(engine.get_status().armed, !on_battery);
+            assert_eq!(
+                prefs.write_calls(),
+                if on_battery {
+                    vec![true, false]
+                } else {
+                    vec![true]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn sleep_after_recharge_counts_even_when_the_low_power_notification_arrives_after_wake() {
+        let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 17,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        *sleep.override_active.lock().unwrap() = true;
+        *sleep.restored.lock().unwrap() = false;
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+        power.set_status(battery_reading(16, false));
+        notifications.trigger_callback();
+
+        power.set_status(battery_reading(15, true));
+        *sleep.sleep_epoch.lock().unwrap() = Some((101, 0));
+        *sleep.restored.lock().unwrap() = true;
+        notifications.trigger_callback();
+        sleep.run_retry();
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert_eq!(engine.critical_episode_locked(), CriticalEpisode::Handled);
+    }
+
+    #[test]
+    fn reset_timestamp_cannot_satisfy_a_persisted_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Arc::new(DiskPreferenceStore::new(directory.path()));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        *sleep.sleep_epoch.lock().unwrap() = Some((100, 0));
+        store
+            .write_critical_episode(CriticalEpisode::Restoring(SleepEvidence::capture(
+                sleep.as_ref(),
+            )))
+            .unwrap();
+
+        *sleep.sleep_epoch.lock().unwrap() = Some((0, 0));
+        let _relaunched = BatterySleepEngine::new(
+            Arc::new(MockPowerProvider::new(battery_reading(15, true))),
+            sleep.clone(),
+            store.clone(),
+            Arc::new(MockNotificationController::new()),
+            Arc::new(|_| {}),
+        );
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert_eq!(
+            store.read_critical_episode().unwrap(),
+            CriticalEpisode::Handled
+        );
+    }
+
+    #[test]
+    fn restoration_checks_sleep_clocks_and_bounds_missing_evidence_retries() {
+        for independent_sleep_observed in [false, true] {
+            let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    percentage: 16,
+                    is_battery_powered: true,
+                },
+                false,
+            );
+            *sleep.sleep_epoch.lock().unwrap() = None;
+            if independent_sleep_observed {
+                *sleep.sleep_clocks.lock().unwrap() = Some(SleepClocks {
+                    boot: [1; 16],
+                    continuous_ns: 1_000_000_000,
+                    awake_ns: 1_000_000_000,
+                });
+            }
+            *sleep.override_active.lock().unwrap() = true;
+            *sleep.restored.lock().unwrap() = false;
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+            *sleep.restored.lock().unwrap() = true;
+            if independent_sleep_observed {
+                *sleep.sleep_clocks.lock().unwrap() = Some(SleepClocks {
+                    boot: [1; 16],
+                    continuous_ns: 2_000_000_000,
+                    awake_ns: 1_100_000_000,
+                });
+            }
+            sleep.run_retry();
+            assert_eq!(sleep.sleep_calls(), 0);
+            if !independent_sleep_observed {
+                for _ in 0..SLEEP_EVIDENCE_RETRIES {
+                    sleep.run_retry();
+                }
+            }
+            notifications.trigger_callback();
+            assert_eq!(
+                sleep.sleep_calls(),
+                usize::from(!independent_sleep_observed)
+            );
+            assert!(sleep.retry.lock().unwrap().is_none());
+            assert_eq!(engine.get_status().error, None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_sleep_clocks_have_a_comparable_boot_sample() {
+        let before = MacSleepRequester
+            .sleep_clocks()
+            .expect("Darwin sleep clocks");
+        let after = MacSleepRequester
+            .sleep_clocks()
+            .expect("Darwin sleep clocks");
+        assert_eq!(before.boot, after.boot);
+        assert!(after.suspended_since(before).is_some());
+    }
+
+    #[test]
+    fn optional_arm_after_the_floor_reports_deferral_until_recharge() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 15,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        assert_eq!(sleep.sleep_calls(), 1);
+        engine.set_threshold(17).unwrap();
+        let armed = engine.set_armed(true).unwrap();
+        assert!(armed.armed && armed.waiting_for_recharge && armed.error.is_none());
+        assert!(prefs.read_armed().unwrap());
+        assert_eq!(sleep.sleep_calls(), 1);
+
+        power.set_status(battery_reading(16, false));
+        notifications.trigger_callback();
+        let charging = engine.get_status();
+        assert!(charging.armed && !charging.waiting_for_recharge);
+        power.set_status(battery_reading(16, true));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 2);
+        assert!(!engine.get_status().armed);
+    }
+
+    #[test]
+    fn new_charge_episode_after_confirmed_restoration_can_sleep_without_an_epoch() {
+        let (_engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                percentage: 16,
+                is_battery_powered: true,
+            },
+            false,
+        );
+        *sleep.override_active.lock().unwrap() = true;
+        *sleep.restored.lock().unwrap() = false;
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+
+        *sleep.sleep_epoch.lock().unwrap() = None;
+        *sleep.restored.lock().unwrap() = true;
+        sleep.run_retry();
+        assert_eq!(sleep.sleep_calls(), 0);
+        power.set_status(battery_reading(16, false));
+        notifications.trigger_callback();
+        power.set_status(battery_reading(15, true));
+        notifications.trigger_callback();
+        sleep.run_retry();
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert!(sleep.retry.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn restoration_retries_missing_sleep_evidence_and_skips_sleep_if_the_mac_already_slept() {
+        for (baseline_missing, slept_during_restore) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    percentage: 16,
+                    is_battery_powered: true,
+                },
+                false,
+            );
+            *sleep.restored.lock().unwrap() = false;
+            *sleep.override_active.lock().unwrap() = true;
+            if baseline_missing {
+                *sleep.sleep_epoch.lock().unwrap() = None;
+            }
+            power.set_status(battery_reading(15, true));
+            notifications.trigger_callback();
+            *sleep.sleep_epoch.lock().unwrap() = None;
+            *sleep.restored.lock().unwrap() = true;
+            sleep.run_retry();
+            assert_eq!(sleep.sleep_calls(), 0);
+            assert_eq!(
+                engine.get_status().error.as_deref(),
+                Some("Waiting to verify the last system sleep time")
+            );
+            sleep.run_retry();
+            assert_eq!(sleep.sleep_calls(), 0);
+
+            let observed = match engine.critical_episode_locked() {
+                CriticalEpisode::Restoring(evidence) => evidence.observed_at.unwrap(),
+                other => panic!("expected persisted restoration evidence, got {other:?}"),
+            };
+            *sleep.sleep_epoch.lock().unwrap() = Some(if slept_during_restore {
+                (observed.0 + 1, 0)
+            } else {
+                (0, 0)
+            });
+            sleep.run_retry();
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), usize::from(!slept_during_restore));
+            assert!(sleep.retry.lock().unwrap().is_none());
+            assert_eq!(engine.get_status().error, None);
+        }
+    }
+
+    #[test]
+    fn handled_critical_sleep_survives_relaunch_and_rearms_from_an_observed_recharge() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = || Arc::new(DiskPreferenceStore::new(folder.path()));
+        let power = Arc::new(MockPowerProvider::new(battery_reading(15, true)));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        let launch = || {
+            BatterySleepEngine::new(
+                power.clone(),
+                sleep.clone(),
+                store(),
+                Arc::new(MockNotificationController::new()),
+                Arc::new(|_| {}),
+            )
+        };
+        drop(launch());
+        assert_eq!(sleep.sleep_calls(), 1, "first launch at 15%");
+        assert_eq!(
+            store().read_critical_episode().unwrap(),
+            CriticalEpisode::Handled
+        );
+        assert!(
+            !store().path.exists(),
+            "the optional preference remains separate"
+        );
+
+        *sleep.sleep_epoch.lock().unwrap() = Some((1, 0));
+        drop(launch());
+        assert_eq!(
+            sleep.sleep_calls(),
+            1,
+            "relaunch after wake at the same level"
+        );
+        power.set_status(Ok(None));
+        drop(launch());
+        assert_eq!(
+            store().read_critical_episode().unwrap(),
+            CriticalEpisode::Handled
+        );
+        power.set_status(battery_reading(16, false));
+        drop(launch());
+        assert_eq!(
+            store().read_critical_episode().unwrap(),
+            CriticalEpisode::Ready
+        );
+        power.set_status(battery_reading(15, true));
+        drop(launch());
+        assert_eq!(
+            sleep.sleep_calls(),
+            2,
+            "a new episode after the observed recharge"
+        );
+    }
+
+    #[test]
+    fn relaunch_after_lid_restore_caused_sleep_uses_the_saved_evidence() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = || Arc::new(DiskPreferenceStore::new(folder.path()));
+        let power = Arc::new(MockPowerProvider::new(battery_reading(15, true)));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        let launch = || {
+            BatterySleepEngine::new(
+                power.clone(),
+                sleep.clone(),
+                store(),
+                Arc::new(MockNotificationController::new()),
+                Arc::new(|_| {}),
+            )
+        };
+        *sleep.override_active.lock().unwrap() = true;
+        *sleep.restored.lock().unwrap() = false;
+        drop(launch());
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert!(matches!(
+            store().read_critical_episode().unwrap(),
+            CriticalEpisode::Restoring(_)
+        ));
+        sleep.run_retry(); // The previous engine was dropped. Its callback owns only a weak reference.
+
+        *sleep.sleep_epoch.lock().unwrap() = Some((1, 0));
+        *sleep.override_active.lock().unwrap() = false;
+        *sleep.restored.lock().unwrap() = true;
+        let relaunched = launch();
+        assert_eq!(sleep.sleep_calls(), 0);
+        assert_eq!(
+            store().read_critical_episode().unwrap(),
+            CriticalEpisode::Handled
+        );
+        assert_eq!(relaunched.get_status().error, None);
+    }
+
+    #[test]
+    fn critical_floor_runs_with_every_idle_awake_mode() {
+        use crate::{KeepAwakeMode::*, PowerController, keep_awake::tests::mock_idle_assertions};
+
+        for (mode, working, active) in [
+            (Off, true, false),
+            (Agent, false, false),
+            (Agent, true, true),
+            (On, false, true),
+        ] {
+            let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    is_battery_powered: true,
+                    percentage: 20,
+                },
+                false,
+            );
+            let controller = PowerController {
+                idle: mock_idle_assertions(),
+                battery: Some(engine),
+                battery_unavailable: None,
+                #[cfg(target_os = "macos")]
+                power_owner: None,
+                closed: false,
+                _main_thread: std::marker::PhantomData,
+            };
+            assert_eq!(controller.set_display_awake(mode, working), Ok(active));
+            assert_eq!(controller.set_system_awake(mode, working), Ok(active));
+            power.set_status(Ok(Some(BatteryStatus {
+                is_battery_powered: true,
+                percentage: 15,
+            })));
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), 1, "{mode:?}, working={working}");
+            assert!(!controller.battery_sleep_status().armed);
+        }
+    }
+
+    #[test]
+    fn critical_floor_stays_independent_of_unknown_startup_and_unreadable_preferences() {
+        let power = Arc::new(MockPowerProvider::new(Err("power source missing".into())));
+        let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+        let prefs = Arc::new(MockPreferenceStore::new(false));
+        *prefs.armed.lock().unwrap() = Err("saved optional arm unreadable".into());
+        let notifications = Arc::new(MockNotificationController::new());
+        let engine = BatterySleepEngine::new(
+            power.clone(),
+            sleep.clone(),
+            prefs.clone(),
+            notifications.clone(),
+            Arc::new(|_| {}),
+        );
+        assert!(notifications.is_started());
+        assert!(!engine.get_status().supported);
+        assert_eq!(sleep.sleep_calls(), 0);
+
+        for reading in [
+            Ok(None),
+            Ok(Some(BatteryStatus {
+                is_battery_powered: false,
+                percentage: 5,
+            })),
+            Ok(Some(BatteryStatus {
+                is_battery_powered: true,
+                percentage: 16,
+            })),
+        ] {
+            power.set_status(reading);
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), 0);
+        }
+        power.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: true,
+            percentage: 4,
+        })));
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert_eq!(
+            engine.get_status().error.as_deref(),
+            Some("saved optional arm unreadable")
+        );
+        assert!(prefs.write_calls().is_empty());
+    }
+
+    #[test]
+    fn low_episode_rearms_only_after_a_confirmed_reading_above_the_floor() {
+        let (_engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                is_battery_powered: true,
+                percentage: 16,
+            },
+            false,
+        );
+        for (reading, expected_calls) in [
+            (
+                Ok(Some(BatteryStatus {
+                    is_battery_powered: true,
+                    percentage: 15,
+                })),
+                1,
+            ),
+            (
+                Ok(Some(BatteryStatus {
+                    is_battery_powered: false,
+                    percentage: 15,
+                })),
+                1,
+            ),
+            (Ok(None), 1),
+            (
+                Ok(Some(BatteryStatus {
+                    is_battery_powered: true,
+                    percentage: 8,
+                })),
+                1,
+            ),
+            (
+                Ok(Some(BatteryStatus {
+                    is_battery_powered: false,
+                    percentage: 16,
+                })),
+                1,
+            ),
+            (
+                Ok(Some(BatteryStatus {
+                    is_battery_powered: true,
+                    percentage: 9,
+                })),
+                2,
+            ),
+        ] {
+            // Each confirmed sample is delivered by the same notification callback.
+            power.set_status(reading);
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), expected_calls);
+        }
+    }
+
+    #[test]
+    fn earlier_optional_sleep_consumes_once_and_keeps_the_critical_floor_live() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                is_battery_powered: true,
+                percentage: 80,
+            },
+            false,
+        );
+        engine.set_threshold(25).unwrap();
+        assert!(engine.set_armed(true).unwrap().armed);
+        for (percentage, expected_calls) in [(25, 0), (24, 1), (16, 1), (15, 2), (14, 2)] {
+            power.set_status(Ok(Some(BatteryStatus {
+                is_battery_powered: true,
+                percentage,
+            })));
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), expected_calls);
+        }
+        assert!(!engine.get_status().armed);
+        assert_eq!(prefs.write_calls(), [true, false]);
+    }
+
+    #[test]
+    fn critical_floor_runs_even_if_the_optional_rule_cannot_be_disarmed() {
+        let (engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                is_battery_powered: true,
+                percentage: 80,
+            },
+            true,
+        );
+        *prefs.write_fail_on_false.lock().unwrap() = true;
+        power.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: true,
+            percentage: 5,
+        })));
+        notifications.trigger_callback();
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+        assert!(engine.get_status().armed);
+        assert!(
+            engine
+                .get_status()
+                .error
+                .unwrap()
+                .contains("Persistence failure disarming sleep")
+        );
+    }
+
+    #[test]
+    fn switching_the_optional_rule_off_during_restore_does_not_cancel_the_floor() {
+        let (engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                is_battery_powered: true,
+                percentage: 20,
+            },
+            true,
+        );
+        *sleep.restored.lock().unwrap() = false;
+        power.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: true,
+            percentage: 15,
+        })));
+        notifications.trigger_callback();
+        engine.set_armed(false).unwrap();
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 0);
+        *sleep.restored.lock().unwrap() = true;
+        sleep.run_retry();
+        notifications.trigger_callback();
+        assert_eq!(sleep.sleep_calls(), 1);
+    }
+
+    #[test]
+    fn critical_restore_rechecks_unknown_power_and_remembers_sleep_during_restore() {
+        for mac_slept in [false, true] {
+            let (_engine, power, sleep, prefs, notifications, _) = setup_test_engine(
+                BatteryStatus {
+                    is_battery_powered: true,
+                    percentage: 20,
+                },
+                false,
+            );
+            *sleep.restored.lock().unwrap() = false;
+            let low = Ok(Some(BatteryStatus {
+                is_battery_powered: true,
+                percentage: 9,
+            }));
+            power.set_status(low.clone());
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), 0);
+            power.set_status(Ok(None));
+            *sleep.restored.lock().unwrap() = true;
+            if mac_slept {
+                *sleep.sleep_epoch.lock().unwrap() = Some((1, 0));
+            }
+            sleep.run_retry();
+            assert_eq!(sleep.sleep_calls(), 0);
+
+            power.set_status(low);
+            notifications.trigger_callback();
+            assert_eq!(sleep.sleep_calls(), usize::from(!mac_slept));
+            assert!(prefs.write_calls().is_empty());
+        }
+    }
+
+    #[test]
+    fn closed_lid_override_enabled_on_ac_yields_on_unplug_without_repeating_sleep() {
+        let (_engine, power, sleep, _, notifications, _) = setup_test_engine(
+            BatteryStatus {
+                is_battery_powered: true,
+                percentage: 9,
+            },
+            false,
+        );
+        assert_eq!(sleep.sleep_calls(), 1);
+        power.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: false,
+            percentage: 9,
+        })));
+        *sleep.restored.lock().unwrap() = false;
+        *sleep.override_active.lock().unwrap() = true;
+        notifications.trigger_callback();
+        assert!(sleep.retry.lock().unwrap().is_none());
+        assert!(*sleep.override_active.lock().unwrap());
+
+        power.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: true,
+            percentage: 9,
+        })));
+        notifications.trigger_callback();
+        assert!(sleep.retry.lock().unwrap().is_some());
+        *sleep.restored.lock().unwrap() = true;
+        sleep.run_retry();
+        assert!(!sleep.has_sleep_override());
+        assert_eq!(sleep.sleep_calls(), 1);
+    }
+
+    #[test]
     fn test_ac_power_does_not_sleep() {
         let (engine, power_provider, sleep_req, _, notif_ctrl, _) = setup_test_engine(
             BatteryStatus {
@@ -1694,7 +3320,7 @@ pub(crate) mod tests {
                 usize::from(!connect_charger && !asleep_since_release)
             );
             assert_eq!(engine.get_status().error, None);
-            assert!(!notifications.is_started());
+            assert!(notifications.is_started());
             assert!(sleep.retry.lock().unwrap().is_none());
         }
     }
@@ -1726,26 +3352,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_exactly_10_percent_does_not_sleep() {
-        let (engine, power_provider, sleep_req, _, notif_ctrl, _) = setup_test_engine(
-            BatteryStatus {
-                is_battery_powered: true,
-                percentage: 50,
-            },
-            false,
-        );
+    fn critical_floor_leaves_saved_strict_optional_thresholds_armed() {
+        for threshold in [12, 15] {
+            let directory = tempfile::tempdir().unwrap();
+            let prefs = Arc::new(DiskPreferenceStore::new(directory.path()));
+            prefs.write_threshold(threshold).unwrap();
+            prefs.arm().unwrap();
 
-        engine.set_armed(true).expect("arm should succeed");
-        assert_eq!(sleep_req.sleep_calls(), 0);
+            let sleep = Arc::new(MockSleepRequester::new(Ok(())));
+            let engine = BatterySleepEngine::new(
+                Arc::new(MockPowerProvider::new(battery_reading(15, true))),
+                sleep.clone(),
+                prefs.clone(),
+                Arc::new(MockNotificationController::new()),
+                Arc::new(|_| {}),
+            );
 
-        power_provider.set_status(Ok(Some(BatteryStatus {
-            is_battery_powered: true,
-            percentage: 10,
-        })));
-        notif_ctrl.trigger_callback();
-
-        assert_eq!(sleep_req.sleep_calls(), 0);
-        assert!(engine.get_status().armed);
+            assert_eq!(sleep.sleep_calls(), 1);
+            assert!(engine.get_status().armed);
+            assert!(prefs.read_armed().unwrap());
+            assert_eq!(prefs.read_threshold().unwrap(), threshold);
+        }
     }
 
     #[test]
@@ -1771,7 +3398,7 @@ pub(crate) mod tests {
 
         assert_eq!(sleep_req.sleep_calls(), 1);
         assert!(!engine.get_status().armed);
-        assert!(!notif_ctrl.is_started());
+        assert!(notif_ctrl.is_started());
 
         let writes = pref_store.write_calls();
         assert_eq!(writes, vec![true, false]);
@@ -1795,7 +3422,7 @@ pub(crate) mod tests {
             fn prepare_sleep(&self) -> bool {
                 assert!(!self.prefs.read_armed().unwrap());
                 assert!(!self.statuses.lock().unwrap().last().unwrap().armed);
-                assert!(!self.notifications.is_started());
+                assert!(self.notifications.is_started());
                 true
             }
 
@@ -1807,6 +3434,7 @@ pub(crate) mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let prefs = Arc::new(DiskPreferenceStore::new(directory.path()));
+        prefs.write_threshold(25).unwrap();
         let notifications = Arc::new(MockNotificationController::new());
         let statuses = Arc::new(Mutex::new(Vec::new()));
         let sleep = Arc::new(ObserveRestore {
@@ -1818,7 +3446,7 @@ pub(crate) mod tests {
         let engine = BatterySleepEngine::new(
             Arc::new(MockPowerProvider::new(Ok(Some(BatteryStatus {
                 is_battery_powered: true,
-                percentage: 9,
+                percentage: 24,
             })))),
             sleep.clone(),
             prefs,
@@ -1885,7 +3513,7 @@ pub(crate) mod tests {
 
         engine.set_armed(false).expect("disarm should succeed");
         assert!(!engine.get_status().armed);
-        assert!(!notif_ctrl.is_started());
+        assert!(notif_ctrl.is_started());
 
         engine.set_armed(true).expect("re-arm should succeed");
         assert!(engine.get_status().armed);
@@ -1896,7 +3524,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_persistence_failure_prevents_sleep() {
+    fn persistence_failure_prevents_optional_sleep_above_the_floor() {
         let (engine, power_provider, sleep_req, pref_store, notif_ctrl, _) = setup_test_engine(
             BatteryStatus {
                 is_battery_powered: true,
@@ -1905,12 +3533,13 @@ pub(crate) mod tests {
             false,
         );
 
+        engine.set_threshold(30).unwrap();
         engine.set_armed(true).expect("arm should succeed");
         *pref_store.write_fail_on_false.lock().unwrap() = true;
 
         power_provider.set_status(Ok(Some(BatteryStatus {
             is_battery_powered: true,
-            percentage: 5,
+            percentage: 20,
         })));
         notif_ctrl.trigger_callback();
 
@@ -1954,6 +3583,20 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("IOPMSleepSystem permission denied")
         );
+        notif_ctrl.trigger_callback();
+        assert_eq!(sleep_req.sleep_calls(), 1);
+        power_provider.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: false,
+            percentage: 16,
+        })));
+        notif_ctrl.trigger_callback();
+        assert_eq!(engine.get_status().error, None);
+        power_provider.set_status(Ok(Some(BatteryStatus {
+            is_battery_powered: true,
+            percentage: 15,
+        })));
+        notif_ctrl.trigger_callback();
+        assert_eq!(sleep_req.sleep_calls(), 2);
     }
 
     #[test]
@@ -1961,11 +3604,12 @@ pub(crate) mod tests {
         let (engine, _, sleep_req, _, _, _) = setup_test_engine(
             BatteryStatus {
                 is_battery_powered: true,
-                percentage: 8,
+                percentage: 24,
             },
             false,
         );
 
+        engine.set_threshold(25).unwrap();
         let status = engine.set_armed(true).expect("arm should succeed");
         assert_eq!(sleep_req.sleep_calls(), 1);
         assert!(!status.armed);
@@ -1990,7 +3634,7 @@ pub(crate) mod tests {
         // Turning OFF must still succeed! (Blocker 5)
         let status = engine.set_armed(false).expect("disarm must succeed");
         assert!(!status.armed);
-        assert!(!notif_ctrl.is_started());
+        assert!(notif_ctrl.is_started());
         assert!(!pref_store.read_armed().unwrap());
     }
 
@@ -2024,7 +3668,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_concurrent_callbacks_and_off_race_only_sleeps_at_most_once() {
+    fn concurrent_callbacks_and_optional_off_request_critical_sleep_once() {
         use std::thread;
 
         let (engine, power_provider, sleep_req, _, _notif_ctrl, _) = setup_test_engine(
@@ -2062,8 +3706,7 @@ pub(crate) mod tests {
             h.join().unwrap();
         }
 
-        // Sleep must be called at most once (0 or 1), never more! (Blocker 2)
-        assert!(sleep_req.sleep_calls() <= 1);
+        assert_eq!(sleep_req.sleep_calls(), 1);
         assert!(!engine.get_status().armed);
     }
 }

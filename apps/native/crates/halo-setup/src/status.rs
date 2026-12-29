@@ -67,6 +67,7 @@ pub struct BatteryStatus {
     /// until the runtime confirms that a subsequent write completed.
     pub can_edit_threshold: bool,
     pub can_arm: bool,
+    pub waiting_for_recharge: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

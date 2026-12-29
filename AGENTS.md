@@ -7,8 +7,6 @@
 - Start with `README.md`, `apps/native/README.md`, and `docs/` for product, architecture, design system, and domain context.
 - Preserve local/generated state: `.agent-state/`, `.letta/`, `.cocoindex_code/`, and `target/` are ignored local state.
 - Use `pnpm` only for root convenience scripts (`packageManager: pnpm@10.33.0`). Do not add npm/yarn lockfiles.
-- After native UI or behavior changes, run the crate tests, strict Clippy, offscreen/smoke renders, and verify the installed `/Applications/Agent Halo.app` bundle before claiming persistence or live macOS behavior.
-- For persisted UI settings or layouts (Usage visibility/widths, Focus card split, Setup preferences), verify the real `A → B → unmount/remount → B` and fresh-process reopen lifecycle (`halo-app --smoke`), not just in-memory state.
 - Do not commit or push unless explicitly asked.
 
 ## Codebase Search
@@ -16,7 +14,15 @@
 - Start with a known crate, symbol, or surface under `apps/native/crates/`. Use `rg --files` for paths and `rg` for exact strings/imports; read selected source before making behavior claims.
 - Do not open suspected secret contents or local auth files during discovery.
 
-## Validation Commands
+## Verification
+
+- Map changed behavior to affected crates, downstream consumers, and regression risks. Run targeted tests and strict Clippy for each affected Rust crate. Run offscreen renders and smoke checks relevant to the affected surfaces. Expand coverage when changes touch shared code or the impact is uncertain.
+- Require independent verification of the final candidate. After each fix, reuse results that still apply and rerun invalidated checks. Run the full `pnpm check` once on the final native candidate before handoff. For documentation or instruction-only changes, review the diff and check consistency without running product tests.
+- For persisted UI settings or layouts (Usage visibility/widths, Focus card split, Setup preferences), verify `A → B → unmount/remount → B` and confirm that a fresh process reopens in state `B` (`halo-app --smoke`). Verify the installed `/Applications/Agent Halo.app` bundle before claiming persistence or live macOS behavior.
+
+## Validation Command Reference
+
+Choose commands according to the change's impact.
 
 - Full native workspace verification (fmt, locked check, tests across all 12 Cargo roots): `pnpm check` or `apps/native/verify.sh check`
 - Integrated AppKit smoke & persistence relaunch test: `pnpm test:smoke` or `apps/native/verify.sh smoke`

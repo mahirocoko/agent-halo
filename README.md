@@ -12,7 +12,7 @@ Zero WebView, zero Node runtime, and zero background bridge daemon.
 | **Usage** | Compact `292pt` quota & rate-limit ring deck for **Codex**, **Antigravity**, **Claude Code**, and **Cursor** with Quota Pace Bars, click-to-detail view, zero-scroll horizontal Settings, and offline local **AI Receipt** (`[ Quota | Receipt ]`) |
 | **Runtime** | Standalone macOS (`libproc`) process discovery and CPU / memory pressure monitoring for official agent hosts, feeding priority **Ambient Live Wings** when collapsed |
 | **Services** | Local listening port inventory, web frontend detection, and confirmed `Stop` / `Force kill` controls with fail-closed protection for official agent hosts |
-| **Setup** | **Permissions** (Camera & Notifications), **Pet** (Halo Bot / Haloform loadout & passive Floating Pet preview), and **Display** (Target display, lean **OLED Black** default with Low Power Mode / Reduce Transparency fallback, Keep display/system awake `On / Agent / Off`, ephemeral **Timed Stay Awake** `30m / 1h / 2h`, Low-battery sleep, Closed-lid test, and opt-in **File Tray** toggle) |
+| **Setup** | **Permissions** (Camera & Notifications), **Pet** (Halo Bot / Haloform loadout & passive Floating Pet preview), and **Display** (Target display, lean **OLED Black** default with Low Power Mode / Reduce Transparency fallback, Keep display/system awake `On / Agent / Off`, ephemeral **Timed Stay Awake** `30m / 1h / 2h`, automatic sleep at 15% or less on battery, optional one-shot Low-battery sleep, Closed-lid test, and opt-in **File Tray** toggle) |
 | **Tray** | Opt-in (`agent-halo.file-tray-enabled`, default off) `240pt` Notch File Tray for drag-in staging, drag-out to apps, `Copy Path`, `Copy All Paths`, and background `Zip to Desktop` |
 
 ## Requirements

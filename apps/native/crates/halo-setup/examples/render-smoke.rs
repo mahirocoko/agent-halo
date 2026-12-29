@@ -336,6 +336,15 @@ fn main() {
             red < 0.25 && blue < 0.25
         });
     }
+    let critical_copy =
+        "Halo requests system sleep at 15% or less on battery, even when a keep-awake mode is on.";
+    assert!(find_text(view.view(), "Critical battery sleep").is_some());
+    assert!(find_text(view.view(), critical_copy).is_some());
+    assert!(find_text(view.view(), "Optional low-battery sleep").is_some());
+    assert!(find_text(
+        view.view(),
+        "Off. Requests sleep once below 10% on battery. Choose 17% or higher to sleep earlier. Edit while Off. Arming may sleep immediately."
+    ).is_some());
     let arm = control(&view, "setup-battery-armed");
     // SAFETY: NSButton's accessibility role is an AppKit NSString.
     let role: Retained<NSString> = unsafe { msg_send![&*arm, accessibilityRole] };
@@ -389,8 +398,23 @@ fn main() {
         actions.borrow().last(),
         Some(SetupAction::SetBatterySleepArmed(true))
     ));
-    view.set_battery_status(battery); // Fixture rejects arming and confirms it stayed Off.
+    view.set_battery_status(battery.clone()); // Fixture rejects arming and confirms it stayed Off.
     assert!(find_control(&view, "setup-battery-armed").is_some());
+    view.set_battery_status(BatteryStatus {
+        preference: Some(BatteryPreference {
+            armed: true,
+            threshold_percent: 25,
+        }),
+        waiting_for_recharge: true,
+        ..battery.clone()
+    });
+    assert!(find_text(
+        view.view(),
+            "Armed · waits for recharge above 15%. Requests sleep once below 25% on battery. Choose 17% or higher to sleep earlier. Edit while Off."
+    ).is_some());
+    view.set_battery_status(battery); // Fixture restores Off.
+    assert!(find_control(&view, "setup-battery-armed").is_some());
+    assert!(find_text(view.view(), critical_copy).is_some());
     click(&view, "setup-closed-lid");
     assert!(!matches!(
         actions.borrow().last(),
@@ -402,7 +426,7 @@ fn main() {
         Some(SetupAction::StartClosedLid)
     ));
     println!(
-        "Synthetic AppKit power controls: invalid draft blocked arm, valid threshold waited for owner confirmation, rejected arm restored Off, closed-lid required a second click"
+        "Synthetic AppKit power controls: 15% protection, 17% early threshold, recharge deferral, invalid drafts, owner confirmation, and closed-lid confirmation passed"
     );
 
     click(&view, "setup-pet");

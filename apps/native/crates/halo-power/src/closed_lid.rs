@@ -13,7 +13,7 @@ pub enum ClosedLidTestPhase {
 #[cfg(target_os = "macos")]
 mod macos {
     use super::ClosedLidTestPhase;
-    use crate::battery_sleep::BatterySleepStatus;
+    use crate::battery_sleep::{BatterySleepStatus, CRITICAL_BATTERY_PERCENT};
     use core_foundation::{
         base::{CFType, CFTypeRef, TCFType},
         boolean::CFBoolean,
@@ -249,15 +249,22 @@ mod macos {
         if status.error.is_some() {
             return Err("Resolve the Low-battery sleep error first".to_string());
         }
-        let floor = if status.armed {
+        let custom_minimum = if status.armed {
             status.threshold_percent
         } else {
             0
         };
+        let floor = custom_minimum.max(CRITICAL_BATTERY_PERCENT + 1);
         if on_battery && level < floor {
-            return Err("Low-battery sleep takes priority below the saved threshold".to_string());
+            return Err(if level <= CRITICAL_BATTERY_PERCENT {
+                format!(
+                    "Battery protection takes priority at {CRITICAL_BATTERY_PERCENT}% or less on battery"
+                )
+            } else {
+                "Low-battery sleep takes priority below the saved threshold".to_string()
+            });
         }
-        // Pass the armed threshold even on AC: power can change during approval.
+        // Power can change during approval. The helper checks the minimum again.
         Ok(floor)
     }
 
@@ -347,6 +354,13 @@ mod macos {
 
     fn exists_or_unknown(path: impl AsRef<Path>) -> bool {
         !matches!(fs::symlink_metadata(path), Err(error) if error.kind() == ErrorKind::NotFound)
+    }
+
+    pub fn has_sleep_override() -> bool {
+        let control = CONTROL.lock().unwrap_or_else(|e| e.into_inner());
+        control.lease.is_some()
+            || (control.requesting && !control.preempted)
+            || exists_or_unknown(format!("{STATE}/restore-needed"))
     }
 
     pub fn yield_to_battery_sleep() -> bool {
@@ -560,6 +574,7 @@ mod macos {
                 error: None,
                 battery_level: Some(19),
                 is_battery_powered: Some(false),
+                waiting_for_recharge: false,
             };
             assert_eq!(activation_battery_floor(&status), Ok(20));
             status.is_battery_powered = Some(true);
@@ -567,8 +582,23 @@ mod macos {
             status.battery_level = Some(20);
             assert_eq!(activation_battery_floor(&status), Ok(20));
             status.armed = false;
+            status.battery_level = Some(15);
+            assert!(activation_battery_floor(&status).is_err());
+            status.battery_level = Some(14);
+            assert!(activation_battery_floor(&status).is_err());
+            status.battery_level = Some(16);
+            assert_eq!(activation_battery_floor(&status), Ok(16));
+            status.armed = true;
+            status.threshold_percent = 5;
+            assert_eq!(activation_battery_floor(&status), Ok(16));
+            status.threshold_percent = 17;
+            assert!(activation_battery_floor(&status).is_err());
+            status.battery_level = Some(17);
+            assert_eq!(activation_battery_floor(&status), Ok(17));
+            status.armed = false;
             status.battery_level = Some(3);
-            assert_eq!(activation_battery_floor(&status), Ok(0));
+            status.is_battery_powered = Some(false);
+            assert_eq!(activation_battery_floor(&status), Ok(16));
             status.is_battery_powered = None;
             assert!(activation_battery_floor(&status).is_err());
         }
@@ -634,8 +664,8 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    StartRequest, acquire_battery_owner, activation_battery_floor, begin, phase, revoke, stop,
-    yield_to_battery_sleep,
+    StartRequest, acquire_battery_owner, activation_battery_floor, begin, has_sleep_override,
+    phase, revoke, stop, yield_to_battery_sleep,
 };
 
 #[cfg(not(target_os = "macos"))]

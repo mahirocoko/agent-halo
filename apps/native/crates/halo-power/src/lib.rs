@@ -39,7 +39,8 @@ pub struct PowerController {
 
 impl PowerController {
     /// Start on the AppKit main thread using the existing app config directory
-    /// when replacing the legacy app. Starting may resume saved battery monitoring.
+    /// when replacing the legacy app. Starting checks the critical battery floor
+    /// and resumes any saved optional battery rule.
     ///
     /// The callback runs synchronously on the main thread during status changes,
     /// including startup. It must use the supplied snapshot and defer any calls
@@ -139,6 +140,7 @@ impl PowerController {
                 error: self.battery_unavailable.clone(),
                 battery_level: None,
                 is_battery_powered: None,
+                waiting_for_recharge: false,
             },
             |battery| battery.get_status(),
         )

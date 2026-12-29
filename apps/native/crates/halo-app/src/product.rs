@@ -262,7 +262,7 @@ impl Product {
             let path = config.directory.join("power");
             Store::open(&path)
                 .ok()
-                .and_then(|_| PowerController::new(&path, |_| {}).ok())
+                .and_then(|_| PowerController::new(&path, |_| schedule_product_wake()).ok())
         };
         let preferences = PreferencesWriter::new(config.directory.clone())?;
         let product = Rc::new(Self {
@@ -1110,8 +1110,15 @@ impl Product {
         status.system_awake =
             assertion(power.set_system_awake(mode(settings.system_awake), working));
         let battery = power.battery_sleep_status();
-        status.closed_lid = if battery.supported {
-            lid_phase(power.closed_lid_phase(), &status.closed_lid)
+        let lid = power.closed_lid_phase();
+        status.closed_lid = if battery.supported
+            || matches!(
+                lid,
+                ClosedLidTestPhase::Starting
+                    | ClosedLidTestPhase::Active
+                    | ClosedLidTestPhase::Restoring
+            ) {
+            lid_phase(lid, &status.closed_lid)
         } else {
             halo_setup::ClosedLidStatus::Unavailable
         };

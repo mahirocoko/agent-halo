@@ -923,6 +923,12 @@ impl Builder<'_> {
 
     fn battery(&mut self, settings: &SetupSettings, status: &SetupStatus) {
         let battery = &status.battery;
+        self.icon_row(
+            "battery.25percent",
+            "Critical battery sleep",
+            "Halo requests system sleep at 15% or less on battery, even when a keep-awake mode is on.",
+            vec![],
+        );
         let preference = battery.preference.unwrap_or(BatteryPreference {
             armed: false,
             ..settings.battery
@@ -944,7 +950,7 @@ impl Builder<'_> {
         let threshold = Control::input(
             self.mtm(),
             THRESHOLD_ID,
-            "Low-battery sleep threshold percent",
+            "Optional sleep threshold percent",
             &edited,
             self.editable
                 && battery.supported
@@ -964,7 +970,7 @@ impl Builder<'_> {
             self.mtm(),
             "setup-battery-armed",
             "On",
-            "Arm one-shot low-battery sleep",
+            "Arm optional one-shot sleep",
             enabled,
             preference.armed,
             {
@@ -976,22 +982,37 @@ impl Builder<'_> {
                 }
             },
         );
+        let recharge = "Armed · waits for recharge above 15%";
         let detail = if let Some(error) = &battery.error {
-            detail_with("Unavailable", error)
+            detail_with(
+                if battery.waiting_for_recharge {
+                    recharge
+                } else {
+                    "Power status"
+                },
+                error,
+            )
         } else if pending {
             "Applying…".into()
+        } else if battery.waiting_for_recharge {
+            recharge.into()
         } else if preference.armed {
-            "Armed · one-shot on battery only".into()
+            "Armed".into()
         } else if !battery.supported {
-            "Desktop macOS with battery required".into()
+            "Battery status unavailable".into()
         } else {
-            "Off · one-shot sleep disarmed".into()
+            "Off".into()
         };
-        self.icon_row(
-            "battery.25percent",
-            &format!("Sleep below {}%", preference.threshold_percent),
+        let arm_hint = if battery.waiting_for_recharge {
+            ""
+        } else {
+            " Arming may sleep immediately."
+        };
+        self.row(
+            "Optional low-battery sleep",
             &format!(
-                "{detail}. 1–100% · Edit while Off. Enter or leave the field to save. Arming can sleep immediately if the battery is already below the threshold. Save your work first.",
+                "{detail}. Requests sleep once below {}% on battery. Choose 17% or higher to sleep earlier. Edit while Off.{arm_hint}",
+                preference.threshold_percent,
             ),
             vec![threshold, armed],
         );
@@ -1065,7 +1086,7 @@ impl Builder<'_> {
             *self.inner.confirmation.borrow(),
             Some(Confirmation::ClosedLid)
         ) {
-            self.confirmation("Confirm closed-lid keep awake", "This temporarily overrides system sleep and requires administrator approval. Keep the lid open for authorization and restoration. Low-battery sleep still takes priority.", "Continue", "setup-confirm-closed-lid");
+            self.confirmation("Confirm closed-lid keep awake", "This temporarily overrides system sleep and requires administrator approval. Keep the lid open for authorization and restoration. Battery sleep still takes priority.", "Continue", "setup-confirm-closed-lid");
         }
     }
 }
@@ -1151,7 +1172,7 @@ impl Inner {
             if field_value.as_deref().and_then(parse_percent) != Some(preference.threshold_percent)
             {
                 self.battery_notice.replace(Some(
-                    "Save a valid threshold while Off, then turn on Low-battery sleep.".into(),
+                    "Save a valid threshold while Off, then arm optional low-battery sleep.".into(),
                 ));
                 if let Some(armed_control) = self.page.borrow().as_ref().and_then(|page| {
                     page.controls()

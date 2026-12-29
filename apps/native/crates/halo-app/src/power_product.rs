@@ -74,6 +74,7 @@ impl BatteryUi {
             supported: status.supported,
             pending: false,
             error: status.error.or_else(|| self.error.clone()),
+            waiting_for_recharge: status.waiting_for_recharge,
             can_edit_threshold: status.supported && !status.armed,
             can_arm: status.supported && !status.armed && !self.threshold_uncertain,
         }
@@ -140,6 +141,7 @@ mod tests {
                 error: None,
                 battery_level: Some(80),
                 is_battery_powered: Some(true),
+                waiting_for_recharge: false,
             }),
             fail_threshold: Cell::new(true),
             arm_calls: Cell::new(0),

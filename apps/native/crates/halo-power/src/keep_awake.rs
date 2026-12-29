@@ -240,7 +240,7 @@ mod platform {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
@@ -266,6 +266,10 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    pub(crate) fn mock_idle_assertions() -> KeepAwakeState {
+        KeepAwakeState::new(Box::new(Rc::new(RefCell::new(MockAssertions::default()))))
     }
 
     #[test]
